@@ -518,11 +518,12 @@ internal sealed class NacosAgentHttpWatchTransport : IAsyncDisposable
 
             if (exception.ErrorCode == MigrationInProgressErrorCode)
             {
-                rejected.AddRange(_watches.Keys);
-                _watches.Clear();
-                _awaitingRefresh.Clear();
-                _pendingAdditions.Clear();
-                CancelRetryLocked();
+                // A migration fences the agent while its A2A authority is rewritten. It is temporary
+                // and every transport is fenced the same way, so the watch set is kept and the same
+                // generation is tried again after the retry delay instead of ending the watches or
+                // falling back to polling. The failure is not counted towards the fallback either:
+                // a migration that outlasts the failure limit is still not a reason to leave.
+                ScheduleRetryLocked(requestGeneration, exception);
             }
             else if (IsCapacity(exception) && _pendingAdditions.Count > 0)
             {

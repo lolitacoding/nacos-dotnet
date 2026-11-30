@@ -650,8 +650,9 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
     /// The selection follows the configured transport, with the two fallbacks the official client
     /// also makes: a gRPC watch the server does not implement is offered over the HTTP batch, and a
     /// batch that cannot be installed is served by periodic discovery. A failure that asking again
-    /// cannot fix — a refused credential, a malformed request, a migration in progress — is raised
-    /// instead, because falling back would only hide it.
+    /// cannot fix — a refused credential, a malformed request — is raised instead, because falling
+    /// back would only hide it. A migration in progress is retried on the same transport rather than
+    /// falling back: every transport is fenced the same way while the agent is migrated.
     /// </remarks>
     private async Task InstallAsync(Intent intent, CancellationToken ct)
     {
@@ -870,8 +871,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
     /// <param name="exception">The refusal.</param>
     /// <remarks>
     /// A refusal of this kind is per watch rather than per binding: the server reached its watch
-    /// capacity and rejected the newest addition, or it is migrating the agent and rejected every
-    /// watch on it. Asking again would be answered the same way.
+    /// capacity and rejected the newest addition. Asking again would be answered the same way.
     /// </remarks>
     private void OnHttpUnavailable(string clientWatchId, NacosException exception)
     {
@@ -1249,15 +1249,16 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
     {
         if (string.Equals(notify.EventType, NacosAIWatchEvent.Terminated, StringComparison.Ordinal))
         {
-            if (IsNotFoundCode(notify.ErrorCode))
+            if (IsNotFoundCode(notify.ErrorCode) || notify.ErrorCode == MigrationInProgressErrorCode)
             {
                 lock (intent.Gate)
                 {
-                    // The agent is gone, which is a state rather than the end of the interest in it:
-                    // the watch is offered again, and the readers are told in the meantime that the
-                    // agent is not served. The key is dropped because the server released it, and the
-                    // fingerprint with it because the state the server will report next may be one it
-                    // reported before.
+                    // A gone agent is a state rather than the end of the interest in it, and a
+                    // migration fences the agent temporarily on every transport: in both cases the
+                    // watch is offered again, and the readers are told in the meantime that the
+                    // agent is not served. The key is dropped because the server released it, and
+                    // the fingerprint with it because the state the server will report next may be
+                    // one it reported before.
                     intent.WatchKey = null;
                     intent.Fingerprint = null;
                     intent.PendingFingerprint = null;
@@ -1503,7 +1504,9 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
     /// <remarks>
     /// A server that is behind, that refuses the credentials, that will not take the load, or that
     /// answered outside the contract will not change its mind because the client asked again; a
-    /// connection that dropped will. Only the first kind is terminal.
+    /// connection that dropped will. A migration in progress is not terminal: the agent is fenced
+    /// while its A2A authority is rewritten, which is temporary, so the watch is offered again with
+    /// a backoff. Only the first kind is terminal.
     /// </remarks>
     private static bool IsTerminal(Exception exception) =>
         exception is NacosAuthException
@@ -1511,8 +1514,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
             NotImplementedErrorCode or ServerErrorCode
             or InvalidParamErrorCode or ClientInvalidParamErrorCode
             or NoRightErrorCode
-            or OverThresholdErrorCode or ClientOverThresholdErrorCode
-            or MigrationInProgressErrorCode);
+            or OverThresholdErrorCode or ClientOverThresholdErrorCode);
 
     /// <summary>
     /// Determines whether a failed gRPC watch may be offered over another transport.
@@ -1520,17 +1522,18 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
     /// <param name="exception">The failure.</param>
     /// <returns><see langword="true"/> when the HTTP batch is worth trying.</returns>
     /// <remarks>
-    /// A refused credential, a malformed request, an overload or a conflict is answered the same way
-    /// on every transport, and an agent that is not there is a state rather than a failure. Only the
-    /// rest — a server that does not implement the hint push, an internal error, a connection that
-    /// dropped — leaves the batch worth trying.
+    /// A refused credential, a malformed request, an overload, a conflict or a migration in progress
+    /// is answered the same way on every transport, and an agent that is not there is a state rather
+    /// than a failure. Only the rest — a server that does not implement the hint push, an internal
+    /// error, a connection that dropped — leaves the batch worth trying.
     /// </remarks>
     private static bool CanFallBackFromGrpc(Exception exception) =>
         exception is not NacosAuthException
         && !IsNotFound(exception)
         && !(exception is NacosServerException server && server.ErrorCode is
             NoRightErrorCode or OverThresholdErrorCode or ClientOverThresholdErrorCode
-            or InvalidParamErrorCode or ClientInvalidParamErrorCode or ConflictErrorCode);
+            or InvalidParamErrorCode or ClientInvalidParamErrorCode or ConflictErrorCode
+            or MigrationInProgressErrorCode);
 
     /// <summary>
     /// Reads the agent name a watch follows.

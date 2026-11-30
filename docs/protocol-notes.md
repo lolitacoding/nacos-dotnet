@@ -959,10 +959,12 @@ changed; the caller then reads the state again through the ordinary discovery ca
   watch this client does not own — a removal and a push crossing on the wire — is declined rather than
   accepted. So is a hint that contradicts itself: no event type, an event type this client version
   does not define, or a termination with no reason.
-- **A termination has two meanings.** With a not-found code the agent is gone, which is a state rather
-  than the end of the interest in it: the watch is installed again and the caller is told the agent is
-  not served in the meantime. With any other code the server has decided the watch is over, so it ends
-  and the caller is given the error.
+- **A termination has three meanings.** With a not-found code the agent is gone, which is a state
+  rather than the end of the interest in it: the watch is installed again and the caller is told the
+  agent is not served in the meantime. With `50105` the agent is fenced by a migration, which is
+  temporary and answered the same way on every transport: the watch is installed again after a
+  backoff and the caller is told the agent is not served in the meantime. With any other code the
+  server has decided the watch is over, so it ends and the caller is given the error.
 - **An agent that was never published is not a failure.** The discovery a watch is opened with is
   refused for an agent that does not exist, and a read of one that was deleted is refused too; both
   are reported to the caller as "not served" and the watch is offered again until the agent appears.
@@ -996,11 +998,12 @@ routes the request to the AI module.
   60000; the read timeout is the long-poll timeout plus five seconds.
 - Failures are mapped the way the official transport maps them. A capacity rejection (`50104`, sent
   as HTTP 503 with the detail in the result) rejects only the newest pending addition, which is
-  reported unavailable. A migration (`50105`) ends every watch on the binding without ending the
-  binding. A status the server would answer the same way for a batch — 404, -404, 501, 302, 403,
-  400, -400, or capacity with nothing pending — makes the binding unavailable, and the manager then
-  serves those watches by polling. An ordinary failure is retried after a second, and three
-  consecutive ones make the binding unavailable too.
+  reported unavailable. A migration (`50105`) keeps the whole watch set and retries the same
+  generation after the retry delay; it is not counted towards the fallback, because every transport
+  is fenced while the agent is migrated. A status the server would answer the same way for a batch —
+  404, -404, 501, 302, 403, 400, -400, or capacity with nothing pending — makes the binding
+  unavailable, and the manager then serves those watches by polling. An ordinary failure is retried
+  after a second, and three consecutive ones make the binding unavailable too.
 
 ### Where this client deviates from the official client (RAD agent watch)
 
@@ -1032,10 +1035,11 @@ routes the request to the AI module.
 4. **An error is classified by what asking again could change.** A server behind the release this
    client speaks to, a refusal of the credentials, a refusal to take the load, or a reply outside the
    contract ends the watch and is raised to the caller; a dropped connection, a server that is still
-   starting, or a read that failed for a reason of its own is not, and is retried with bounded jittered
-   backoff. The retry schedule is this client's (`NacosOptions.AI.CacheRefreshInterval` as the base,
-   doubling to a minute, spread over four-fifths to six-fifths), not the official client's
-   `AgentWatchRetryPolicy`.
+   starting, a migration in progress (`50105`), or a read that failed for a reason of its own is not,
+   and is retried with bounded jittered backoff. A migration is also not a reason to change transport,
+   because the fence applies to every one of them. The retry schedule is this client's
+   (`NacosOptions.AI.CacheRefreshInterval` as the base, doubling to a minute, spread over four-fifths
+   to six-fifths), not the official client's `AgentWatchRetryPolicy`.
 5. **An absent agent is recognised under every spelling the server uses.** The gRPC error mapper
    answers with the v2 business code, so a discovery of an agent that does not exist arrives as
    `20004` (`RESOURCE_NOT_FOUND`) rather than `404`, while the projection behind a hint reports the

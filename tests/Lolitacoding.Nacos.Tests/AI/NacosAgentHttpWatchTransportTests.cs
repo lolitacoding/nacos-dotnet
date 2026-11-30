@@ -192,23 +192,26 @@ public sealed class NacosAgentHttpWatchTransportTests
     }
 
     [Fact]
-    public async Task AMigrationRejection_EndsEveryWatchWithoutAbandoningTheBinding()
+    public async Task AMigrationRejection_KeepsEveryWatchAndRetriesTheBatch()
     {
         var binding = new FakeBinding(call => Task.FromException<AgentWatchBatchResponse>(
             new NacosServerException(50105, "The agent is being migrated")));
-        await using var harness = new Harness(binding);
+        await using var harness = new Harness(
+            binding,
+            retryDelay: TimeSpan.FromMilliseconds(5),
+            failuresBeforeFallback: 2);
 
         harness.Transport.Start("watch-a", Request("planner"), FingerprintA);
 
-        await WaitUntilAsync(() => !harness.Unavailable.IsEmpty, "the watch was ended");
+        await binding.WaitForCallAsync(4);
 
-        harness.Unavailable.Single().ShouldBe("watch-a");
-
-        // The agent is protected by the migration rather than the binding being unusable, so another
-        // watch may still be registered.
+        // A migration is temporary and fences every transport, so the watch stays registered and the
+        // batch is retried; it is not a reason to end the watch, abandon the binding, or move the
+        // watches to polling, even after more failures than the fallback limit.
+        harness.Unavailable.ShouldBeEmpty();
         harness.WireUnavailable.ShouldBeEmpty();
         harness.Transport.IsAvailable.ShouldBeTrue();
-        binding.Calls.Count.ShouldBe(1);
+        binding.Calls.Count.ShouldBeGreaterThanOrEqualTo(4);
     }
 
     [Fact]

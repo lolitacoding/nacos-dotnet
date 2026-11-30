@@ -187,14 +187,39 @@ public sealed class NacosAgentWatchTests
 
         await watch.NextAsync(Timeout);
 
-        server.PushAgentHint(WatchKey(server), NacosAIWatchEvent.Terminated, errorCode: 50105);
+        server.PushAgentHint(WatchKey(server), NacosAIWatchEvent.Terminated, errorCode: 403);
 
         // The server has decided the watch is over, so the enumeration ends with the reason rather
         // than parking on a state that will never arrive.
         NacosServerException exception = await Should.ThrowAsync<NacosServerException>(
             () => watch.NextAsync(Timeout));
 
-        exception.ErrorCode.ShouldBe(50105);
+        exception.ErrorCode.ShouldBe(403);
+    }
+
+    [Fact]
+    public async Task WatchAgentAsync_KeepsWatchingWhenAMigrationTerminatesTheWatch()
+    {
+        var server = WatchServer();
+        server.OnAgentDiscovery = _ => AITest.AgentDiscovery(AITest.AgentResult());
+
+        await using NacosAIClient client = server.CreateClient(FastOptions());
+
+        await using var watch = new WatchSubscription(Watch(client, "planner"));
+
+        await watch.NextAsync(Timeout);
+
+        // A migration is temporary and fences the agent on every transport, so the watch is offered
+        // again instead of ending; the caller is told the agent is not served in the meantime.
+        server.PushAgentHint(WatchKey(server), NacosAIWatchEvent.Terminated, errorCode: 50105);
+
+        (await watch.NextAsync(Timeout)).ShouldBeNull();
+
+        NacosAgentDiscoveryResult? state = await watch.NextAsync(Timeout);
+
+        state.ShouldNotBeNull();
+        state.AgentName.ShouldBe("planner");
+        server.AgentSubscribes.Count.ShouldBe(2);
     }
 
     [Fact]
@@ -218,6 +243,33 @@ public sealed class NacosAgentWatchTests
         (await watch.NextAsync(Timeout)).ShouldBeNull();
 
         await AITestServer.WaitForAsync(() => server.AgentSubscribes.Count == 2);
+    }
+
+    [Fact]
+    public async Task WatchAgentAsync_RetriesAMigrationRefusalWithoutFallingBackToTheBatch()
+    {
+        var http = new AIHttpTestServer((_, _, ct) => PendingAnswerAsync(ct));
+        var server = WatchServer(httpHandler: http);
+        server.OnAgentDiscovery = _ => AITest.AgentDiscovery(AITest.AgentResult());
+
+        int refusals = 0;
+        server.OnAgentSubscribe = request =>
+            Interlocked.Increment(ref refusals) == 1
+                ? AITest.AgentWatchRefused(50105, "The agent is being migrated")
+                : AITest.AgentWatchAdmitted(request);
+
+        await using NacosAIClient client = server.CreateClient(FastOptions());
+
+        await using var watch = new WatchSubscription(Watch(client, "planner"));
+
+        NacosAgentDiscoveryResult? state = await watch.NextAsync(Timeout);
+
+        // The refusal is temporary, so the same transport is offered the watch again after a
+        // backoff instead of the watch ending or moving to the batch.
+        state.ShouldNotBeNull();
+        state.AgentName.ShouldBe("planner");
+        server.AgentSubscribes.Count.ShouldBe(2);
+        http.Requests.ShouldBeEmpty();
     }
 
     [Fact]
