@@ -244,6 +244,14 @@ public sealed class PromptIntegrationTests
         await NacosHttp.PublishPromptAsync(
             http, container.HttpAddress, promptKey, FirstVersion, "Hello from 1.0.0", null, token, ct);
 
+        // The publish answers before the prompt is readable, so wait for it before subscribing.
+        // Without the wait the first element can be the absence that the test is about to create,
+        // and the assertion below would read it as the published one.
+        await NacosEventually.BecomesAsync(
+            () => client.AI.Prompt.GetPromptAsync(promptKey, ct: ct),
+            value => value.Version == FirstVersion,
+            ct);
+
         await using IAsyncEnumerator<NacosPrompt?> changes =
             client.AI.Prompt.SubscribePromptAsync(promptKey, ct: ct).GetAsyncEnumerator(ct);
 
@@ -304,6 +312,14 @@ public sealed class PromptIntegrationTests
 
         await NacosHttp.PublishPromptAsync(
             http, container.HttpAddress, promptKey, FirstVersion, "Hello from 1.0.0", null, token, ct);
+
+        // The publish answers before the HTTP read path serves it, so wait for the prompt to be
+        // readable before subscribing. Without the wait the first element can be the absence that
+        // the test is about to create, and the assertion below would read it as the published one.
+        await NacosEventually.BecomesAsync(
+            () => client.AI.Prompt.GetPromptAsync(promptKey, ct: ct),
+            value => value.Version == FirstVersion,
+            ct);
 
         await using IAsyncEnumerator<NacosPrompt?> changes =
             client.AI.Prompt.SubscribePromptAsync(promptKey, ct: ct).GetAsyncEnumerator(ct);

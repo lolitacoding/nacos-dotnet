@@ -42,6 +42,12 @@ internal sealed class NacosContainer : IAsyncDisposable
     /// <summary>How many port pairs to consider before giving up on finding a free one.</summary>
     private const int PortPairAttempts = 32;
 
+    /// <summary>How long the gRPC port is given to accept a connection once HTTP is ready.</summary>
+    private static readonly TimeSpan GrpcProbeTimeout = TimeSpan.FromSeconds(60);
+
+    /// <summary>The delay between two gRPC port probes.</summary>
+    private static readonly TimeSpan GrpcProbeInterval = TimeSpan.FromMilliseconds(100);
+
     /// <summary>
     /// The pair of ports the next container will try.
     /// </summary>
@@ -131,6 +137,8 @@ internal sealed class NacosContainer : IAsyncDisposable
                 await container.StartAsync().ConfigureAwait(false);
 
                 var started = new NacosContainer(container, httpPort);
+
+                await started.WaitForGrpcAsync().ConfigureAwait(false);
 
                 if (authEnabled)
                 {
@@ -286,12 +294,51 @@ internal sealed class NacosContainer : IAsyncDisposable
     /// <returns>A task that completes once the server is serving traffic again.</returns>
     /// <remarks>
     /// The wait strategy only runs on the first start, so the restarted server is waited for here.
-    /// The same readiness body is what the first start waits on.
+    /// The same readiness body is what the first start waits on, and the gRPC port is probed
+    /// afterwards because readiness does not cover it.
     /// </remarks>
     public async Task StartAsync(CancellationToken ct = default)
     {
         await _container.StartAsync(ct).ConfigureAwait(false);
         await NacosReadiness.WaitAsync(HttpAddress, ct).ConfigureAwait(false);
+        await WaitForGrpcAsync(ct).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Waits until the container accepts a TCP connection on the gRPC port.
+    /// </summary>
+    /// <param name="ct">A token that cancels the wait.</param>
+    /// <returns>A task that completes once the port is listening.</returns>
+    /// <exception cref="TimeoutException">The port did not accept a connection in time.</exception>
+    /// <remarks>
+    /// Readiness reports the HTTP module, and the gRPC listener binds separately, so a client that
+    /// connects immediately after readiness can be refused on the gRPC port and report the server as
+    /// unreachable. Probing the port is what closes that window: a refused TCP connection is exactly
+    /// the failure the client would have raised.
+    /// </remarks>
+    private async Task WaitForGrpcAsync(CancellationToken ct = default)
+    {
+        long deadline = Environment.TickCount64 + (long)GrpcProbeTimeout.TotalMilliseconds;
+
+        while (true)
+        {
+            try
+            {
+                using var probe = new TcpClient();
+                await probe.ConnectAsync(IPAddress.Loopback, GrpcPort, ct).ConfigureAwait(false);
+                return;
+            }
+            catch (SocketException exception) when (Environment.TickCount64 >= deadline)
+            {
+                throw new TimeoutException(
+                    $"The gRPC port {GrpcPort} did not accept a connection within {GrpcProbeTimeout}.",
+                    exception);
+            }
+            catch (SocketException)
+            {
+                await Task.Delay(GrpcProbeInterval, ct).ConfigureAwait(false);
+            }
+        }
     }
 
     /// <summary>

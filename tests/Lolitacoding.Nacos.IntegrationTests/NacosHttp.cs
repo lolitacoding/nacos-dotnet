@@ -1,3 +1,4 @@
+using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
@@ -17,6 +18,12 @@ internal static class NacosHttp
 {
     /// <summary>The admin config endpoint of the v3 HTTP API.</summary>
     private const string ConfigPath = "/nacos/v3/admin/cs/config";
+
+    /// <summary>How many times a fork is repeated while its base version is not readable yet.</summary>
+    private const int ForkAttempts = 100;
+
+    /// <summary>The delay between two fork attempts.</summary>
+    private static readonly TimeSpan ForkInterval = TimeSpan.FromMilliseconds(200);
 
     /// <summary>The admin config metrics endpoint of the v3 HTTP API.</summary>
     private const string ConfigMetricsPath = "/nacos/v3/admin/cs/metrics";
@@ -407,17 +414,17 @@ internal static class NacosHttp
         }
         else
         {
-            using var fork = new FormUrlEncodedContent(
-            [
-                new KeyValuePair<string, string>("skillName", skillName),
-                new KeyValuePair<string, string>("basedOnVersion", basedOnVersion),
-                new KeyValuePair<string, string>("targetVersion", version),
-                new KeyValuePair<string, string>("commitMsg", "Seeded by the integration suite."),
-            ]);
-
-            await SendAdminAsync(
+            await SendAdminEventuallyAsync(
                 http, HttpMethod.Post, string.Concat(baseAddress, SkillPath, "/draft"),
-                accessToken, fork, ct);
+                accessToken,
+                () => new FormUrlEncodedContent(
+                [
+                    new KeyValuePair<string, string>("skillName", skillName),
+                    new KeyValuePair<string, string>("basedOnVersion", basedOnVersion),
+                    new KeyValuePair<string, string>("targetVersion", version),
+                    new KeyValuePair<string, string>("commitMsg", "Seeded by the integration suite."),
+                ]),
+                ct);
 
             using var edit = new FormUrlEncodedContent(
             [
@@ -580,16 +587,16 @@ internal static class NacosHttp
         }
         else
         {
-            using var fork = new FormUrlEncodedContent(
-            [
-                new KeyValuePair<string, string>("agentSpecName", agentSpecName),
-                new KeyValuePair<string, string>("basedOnVersion", basedOnVersion),
-                new KeyValuePair<string, string>("targetVersion", version),
-            ]);
-
-            await SendAdminAsync(
+            await SendAdminEventuallyAsync(
                 http, HttpMethod.Post, string.Concat(baseAddress, AgentSpecPath, "/draft"),
-                accessToken, fork, ct);
+                accessToken,
+                () => new FormUrlEncodedContent(
+                [
+                    new KeyValuePair<string, string>("agentSpecName", agentSpecName),
+                    new KeyValuePair<string, string>("basedOnVersion", basedOnVersion),
+                    new KeyValuePair<string, string>("targetVersion", version),
+                ]),
+                ct);
 
             using var edit = new FormUrlEncodedContent(
             [
@@ -799,6 +806,46 @@ internal static class NacosHttp
 
         response.EnsureSuccessStatusCode();
         EnsureSucceeded(await response.Content.ReadAsStringAsync(ct));
+    }
+
+    /// <summary>
+    /// Sends one AI admin request, repeating it while the server answers 404.
+    /// </summary>
+    /// <param name="http">The HTTP client.</param>
+    /// <param name="method">The HTTP method.</param>
+    /// <param name="url">The URL.</param>
+    /// <param name="accessToken">The access token.</param>
+    /// <param name="content">Builds a fresh body for each attempt.</param>
+    /// <param name="ct">A token that cancels the request.</param>
+    /// <returns>The task.</returns>
+    /// <remarks>
+    /// A fork names the version it is based on, and a publish answers before that version is
+    /// readable by the next admin call, so the fork can be answered with 404 for a base version
+    /// that does exist. The request is safe to repeat because a 404 created nothing. The body is
+    /// built per attempt because the request owns and disposes the content it was given.
+    /// </remarks>
+    private static async Task SendAdminEventuallyAsync(
+        HttpClient http,
+        HttpMethod method,
+        string url,
+        string? accessToken,
+        Func<HttpContent> content,
+        CancellationToken ct)
+    {
+        for (int attempt = 0; ; attempt++)
+        {
+            using HttpContent body = content();
+            using HttpResponseMessage response = await SendAsync(http, method, url, accessToken, body, ct);
+
+            if (response.StatusCode != HttpStatusCode.NotFound || attempt >= ForkAttempts)
+            {
+                response.EnsureSuccessStatusCode();
+                EnsureSucceeded(await response.Content.ReadAsStringAsync(ct));
+                return;
+            }
+
+            await Task.Delay(ForkInterval, ct);
+        }
     }
 
     /// <summary>
