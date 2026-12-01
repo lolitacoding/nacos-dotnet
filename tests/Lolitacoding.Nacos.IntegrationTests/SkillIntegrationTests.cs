@@ -218,6 +218,14 @@ public sealed class SkillIntegrationTests
             accessToken: token,
             ct: ct);
 
+        // The publish answers before the skill is readable, so wait for it before subscribing.
+        // Without the wait the first element can be the absence that the test is about to create,
+        // and the assertion below would read it as the published one.
+        await NacosEventually.BecomesAsync(
+            () => client.AI.Skill.GetSkillAsync(skillName, ct: ct),
+            skill => skill.Version == FirstVersion,
+            ct);
+
         await using IAsyncEnumerator<NacosSkill?> changes =
             client.AI.Skill.SubscribeSkillAsync(skillName, ct: ct).GetAsyncEnumerator(ct);
 
@@ -266,6 +274,14 @@ public sealed class SkillIntegrationTests
             resource: null,
             accessToken: token,
             ct: ct);
+
+        // The publish answers before the skill is readable, so wait for it before subscribing.
+        // Without the wait the first element can be the absence that the test is about to create,
+        // and the assertion below would read it as the published one.
+        await NacosEventually.BecomesAsync(
+            () => client.AI.Skill.GetSkillAsync(skillName, ct: ct),
+            skill => skill.Version == FirstVersion,
+            ct);
 
         await using IAsyncEnumerator<NacosSkill?> changes =
             client.AI.Skill.SubscribeSkillAsync(skillName, ct: ct).GetAsyncEnumerator(ct);

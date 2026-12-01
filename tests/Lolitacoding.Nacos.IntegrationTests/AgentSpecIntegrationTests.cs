@@ -215,6 +215,14 @@ public sealed class AgentSpecIntegrationTests
             accessToken: token,
             ct: ct);
 
+        // The publish answers before the specification is readable, so wait for it before
+        // subscribing. Without the wait the first element can be the absence that the test is about
+        // to create, and the assertion below would read it as the published one.
+        await NacosEventually.BecomesAsync(
+            () => client.AI.AgentSpec.GetAgentSpecAsync(agentSpecName, ct: ct),
+            spec => spec.Version == FirstVersion,
+            ct);
+
         await using IAsyncEnumerator<NacosAgentSpec?> changes =
             client.AI.AgentSpec.SubscribeAgentSpecAsync(agentSpecName, ct: ct).GetAsyncEnumerator(ct);
 
@@ -263,6 +271,14 @@ public sealed class AgentSpecIntegrationTests
             basedOnVersion: null,
             accessToken: token,
             ct: ct);
+
+        // The publish answers before the specification is readable, so wait for it before
+        // subscribing. Without the wait the first element can be the absence that the test is about
+        // to create, and the assertion below would read it as the published one.
+        await NacosEventually.BecomesAsync(
+            () => client.AI.AgentSpec.GetAgentSpecAsync(agentSpecName, ct: ct),
+            spec => spec.Version == FirstVersion,
+            ct);
 
         await using IAsyncEnumerator<NacosAgentSpec?> changes =
             client.AI.AgentSpec.SubscribeAgentSpecAsync(agentSpecName, ct: ct).GetAsyncEnumerator(ct);
