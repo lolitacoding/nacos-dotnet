@@ -1143,6 +1143,7 @@ Lolitacoding.Nacos.Naming.NacosServiceChange
 Lolitacoding.Nacos.Naming.NacosServiceChange.<Clone>$() -> Lolitacoding.Nacos.Naming.NacosServiceChange!
 Lolitacoding.Nacos.Naming.NacosServiceChange.Equals(Lolitacoding.Nacos.Naming.NacosServiceChange? other) -> bool
 Lolitacoding.Nacos.Naming.NacosServiceChange.Instances.get -> System.Collections.Generic.IReadOnlyList<Lolitacoding.Nacos.Naming.NacosInstance!>!
+Lolitacoding.Nacos.Naming.NacosServiceChange.IsFromPush.get -> bool
 Lolitacoding.Nacos.Naming.NacosServiceChange.Key.get -> Lolitacoding.Nacos.Naming.NacosServiceKey!
 Lolitacoding.Nacos.Naming.NacosServiceChange.PreviousChecksum.get -> string?
 Lolitacoding.Nacos.Naming.NacosServiceChange.Service.get -> Lolitacoding.Nacos.Naming.NacosServiceInfo!

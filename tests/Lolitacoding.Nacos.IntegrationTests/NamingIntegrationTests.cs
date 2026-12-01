@@ -67,6 +67,7 @@ public sealed class NamingIntegrationTests
 
         // The subscription's first element is the (empty) current state.
         (await enumerator.MoveNextAsync()).ShouldBeTrue();
+        enumerator.Current.IsFromPush.ShouldBeFalse();
 
         var instance = new NacosInstance("10.20.30.41", 8081);
 
@@ -102,6 +103,10 @@ public sealed class NamingIntegrationTests
             cts.Token);
 
         enumerator.Current.Instances.ShouldNotContain(i => i.Port == 8081);
+
+        // By now the subscription's response has been applied, so the only path a later state can
+        // take is a server push: the change is flagged as one rather than as a catch-up.
+        enumerator.Current.IsFromPush.ShouldBeTrue();
     }
 
     [Fact]

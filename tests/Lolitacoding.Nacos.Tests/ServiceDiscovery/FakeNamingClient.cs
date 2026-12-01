@@ -113,7 +113,7 @@ internal sealed class FakeNamingClient : INacosNamingClient
     {
         _subscribed.TrySetResult();
 
-        yield return new NacosServiceChange(Info, null);
+        yield return new NacosServiceChange(Info, null, isFromPush: false);
 
         await foreach (NacosServiceChange change in _changes.Reader.ReadAllAsync(ct))
         {
@@ -157,5 +157,5 @@ internal sealed class FakeNamingClient : INacosNamingClient
     /// <summary>Delivers a change to an active subscription.</summary>
     /// <param name="info">The new instance list.</param>
     public void Push(NacosServiceInfo info) =>
-        _changes.Writer.TryWrite(new NacosServiceChange(info, Info.Checksum));
+        _changes.Writer.TryWrite(new NacosServiceChange(info, Info.Checksum, isFromPush: true));
 }

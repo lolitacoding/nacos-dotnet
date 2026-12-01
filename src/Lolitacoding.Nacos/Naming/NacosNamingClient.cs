@@ -503,7 +503,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         // on the push path the same failure is caught and logged instead.
         NacosServiceInfo initial = Select(selector, resolved, clusters, current);
 
-        yield return new NacosServiceChange(initial, null);
+        yield return new NacosServiceChange(initial, null, isFromPush: false);
 
         var queue = Channel.CreateBounded<NacosServiceChange>(
             new BoundedChannelOptions(16)
@@ -535,7 +535,8 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             // it is exactly what a push would have delivered.
             if (response.ServiceInfo is { } atSubscription)
             {
-                await ApplyServiceStateAsync(resolved, atSubscription, ct).ConfigureAwait(false);
+                await ApplyServiceStateAsync(resolved, atSubscription, isFromPush: false, ct)
+                    .ConfigureAwait(false);
             }
 
             await foreach (NacosServiceChange change in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -686,7 +687,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             groupName,
             string.IsNullOrEmpty(notification.Namespace) ? _options.Namespace : notification.Namespace);
 
-        await ApplyServiceStateAsync(key, pushed, ct).ConfigureAwait(false);
+        await ApplyServiceStateAsync(key, pushed, isFromPush: true, ct).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -695,16 +696,22 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// </summary>
     /// <param name="key">The resolved service key.</param>
     /// <param name="pushed">The service state the server reported.</param>
+    /// <param name="isFromPush">
+    /// Whether the server pushed the state rather than reporting it when the subscription was
+    /// installed or restored.
+    /// </param>
     /// <param name="ct">A token that cancels the work.</param>
     /// <returns>A task that completes once subscribers were notified.</returns>
     /// <remarks>
     /// Both sources go through here because they mean the same thing: the state of the service at
     /// the moment the server produced it. The comparison below is what keeps the second delivery of
     /// an unchanged state — a re-subscription after a reconnect, say — from reaching a consumer.
+    /// The source is carried onto every change, so a consumer can tell an event from a catch-up.
     /// </remarks>
     private async Task ApplyServiceStateAsync(
         NacosServiceKey key,
         ServiceInfo pushed,
+        bool isFromPush,
         CancellationToken ct)
     {
         NacosServiceInfo info = Materialize(key, pushed, fromLocalCache: false);
@@ -753,7 +760,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             // new lists by address and compares the instance descriptions. The comparison is made
             // per consumer, against the selected view it was last given, so a push that only
             // touches instances a selector filtered out reaches nobody.
-            if (!subscription.Publish(info))
+            if (!subscription.Publish(info, isFromPush))
             {
                 NacosNamingLog.ChangeIgnored(_logger, key.ToString());
                 continue;
@@ -941,7 +948,8 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
                 // exactly what was missed, and the comparison inside drops it when nothing changed.
                 if (response.ServiceInfo is { } restoredState)
                 {
-                    await ApplyServiceStateAsync(subscription.Service, restoredState, ct).ConfigureAwait(false);
+                    await ApplyServiceStateAsync(
+                        subscription.Service, restoredState, isFromPush: false, ct).ConfigureAwait(false);
                 }
 
                 restored++;
@@ -2145,6 +2153,10 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         /// Applies a state to every consumer, delivering it only where the selected view changed.
         /// </summary>
         /// <param name="info">The full state the server reported.</param>
+        /// <param name="isFromPush">
+        /// Whether the server pushed the state rather than reporting it when the subscription was
+        /// installed or restored.
+        /// </param>
         /// <returns><see langword="true"/> when at least one consumer was notified.</returns>
         /// <remarks>
         /// The comparison is per consumer because two consumers of one service may narrow it
@@ -2153,7 +2165,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         /// this runs on the push path and an escaping exception would abandon the other consumers
         /// and surface as an unobserved task failure.
         /// </remarks>
-        public bool Publish(NacosServiceInfo info)
+        public bool Publish(NacosServiceInfo info, bool isFromPush)
         {
             SubscriptionConsumer[] consumers;
             lock (_sync)
@@ -2193,7 +2205,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
 
                 // A bounded channel that drops the oldest entry can still refuse a write if it is
                 // momentarily full, which is acceptable: the next push carries the full state.
-                consumer.Writer.TryWrite(new NacosServiceChange(selected, previous?.Checksum));
+                consumer.Writer.TryWrite(new NacosServiceChange(selected, previous?.Checksum, isFromPush));
             }
 
             return delivered;

@@ -761,6 +761,7 @@ public sealed class NacosNamingClientTests
         NacosServiceChange initial = await subscription.NextAsync();
         initial.PreviousChecksum.ShouldBeNull();
         initial.Service.Checksum.ShouldBe("sum-1");
+        initial.IsFromPush.ShouldBeFalse();
 
         await harness.Client.OnServiceChangedAsync(
             Push(checksum: "sum-2", ports: [8080, 8082]),
@@ -771,6 +772,7 @@ public sealed class NacosNamingClientTests
         change.Service.Checksum.ShouldBe("sum-2");
         change.Instances.Count.ShouldBe(2);
         change.Instances.ShouldContain(instance => instance.Port == 8082);
+        change.IsFromPush.ShouldBeTrue();
     }
 
     [Fact]
@@ -902,11 +904,13 @@ public sealed class NacosNamingClientTests
         initial.Instances.Count.ShouldBe(1);
 
         // The state the server reported at registration is newer than the one the read produced, so
-        // the consumer is told about it exactly as if it had arrived as a push.
+        // the consumer is told about it. It is a catch-up rather than an event, which is what the
+        // flag says even though the state is applied through the same path as a push.
         NacosServiceChange live = await subscription.RequireNextAsync();
         live.PreviousChecksum.ShouldBe("sum-1");
         live.Service.Checksum.ShouldBe("sum-2");
         live.Instances.ShouldContain(instance => instance.Port == 8082);
+        live.IsFromPush.ShouldBeFalse();
     }
 
     [Fact]
@@ -996,6 +1000,7 @@ public sealed class NacosNamingClientTests
         NacosServiceChange change = await subscription.RequireNextAsync();
         change.Instances.ShouldBeEmpty();
         change.PreviousChecksum.ShouldBe("sum-1");
+        change.IsFromPush.ShouldBeTrue();
     }
 
     [Fact]
@@ -1152,6 +1157,7 @@ public sealed class NacosNamingClientTests
         missed.PreviousChecksum.ShouldBe("sum-1");
         missed.Service.Checksum.ShouldBe("sum-3");
         missed.Instances.ShouldContain(instance => instance.Port == 8083);
+        missed.IsFromPush.ShouldBeFalse();
     }
 
     [Fact]

@@ -377,7 +377,9 @@ window between the read and the registration is therefore delivered too, and a r
 answer repeats a state you already have is filtered out rather than reported twice. The same holds
 after a reconnect: replaying the registration is answered with the state at the instant it was
 restored, which is what recovers a change that happened while the connection was down and had nobody
-to be pushed to.
+to be pushed to. A state that arrives this way is a catch-up rather than an event, so
+`NacosServiceChange.IsFromPush` is `false` for it — and for the first element of every subscription —
+while a change the server actually pushed is `true`.
 
 ## Where are cached values stored?
 

@@ -282,10 +282,15 @@ public sealed record NacosServiceChange
     /// <param name="previousChecksum">
     /// The checksum of the state that was replaced, when the server reported one.
     /// </param>
-    internal NacosServiceChange(NacosServiceInfo service, string? previousChecksum)
+    /// <param name="isFromPush">
+    /// Whether the server pushed the state rather than reporting it when the subscription was
+    /// installed or restored.
+    /// </param>
+    internal NacosServiceChange(NacosServiceInfo service, string? previousChecksum, bool isFromPush)
     {
         Service = service;
         PreviousChecksum = previousChecksum;
+        IsFromPush = isFromPush;
     }
 
     /// <summary>Gets the new service state.</summary>
@@ -296,6 +301,20 @@ public sealed record NacosServiceChange
     /// leaves the checksum out of its pushes, so this is usually empty.
     /// </summary>
     public string? PreviousChecksum { get; }
+
+    /// <summary>
+    /// Gets a value indicating whether the server pushed this state rather than reporting it when
+    /// the subscription was installed or restored.
+    /// </summary>
+    /// <remarks>
+    /// A push is an event the caller did not cause: the server saw the service change. The state
+    /// that arrives because a subscription became live — the answer to the subscribe request, or
+    /// to the replay after a reconnect — is a catch-up report, so it is flagged
+    /// <see langword="false"/> even when it differs from what the consumer last held. That is what
+    /// lets a consumer reconcile without mistaking a catch-up for a fresh change; the first element
+    /// of every subscription is a catch-up too.
+    /// </remarks>
+    public bool IsFromPush { get; }
 
     /// <summary>Gets the key of the service that changed.</summary>
     public NacosServiceKey Key => Service.Key;

@@ -296,7 +296,9 @@ configuration, and the protocol is a small state machine over three request type
   carries the complete instance list, and are answered with `NotifySubscriberResponse`. The
   subscription's own response carries `serviceInfo`: the state of the service at the instant the
   subscription took effect, which is the one the seeding read cannot see. It is applied through the
-  same path as a push — see *Reconnection and state replay*.
+  same path as a push — see *Reconnection and state replay* — but the change it produces carries
+  `NacosServiceChange.IsFromPush = false`, while a state the server pushed carries `true`, so a
+  catch-up is not mistaken for an event.
 - A push identifies the service **inside** `serviceInfo` (`name`, `groupName`): the server builds it
   with `NotifySubscriberRequest.buildNotifySubscriberRequest(serviceInfo)`, so the request's own
   `namespace`/`serviceName`/`groupName` fields are absent on the wire even though the class declares
