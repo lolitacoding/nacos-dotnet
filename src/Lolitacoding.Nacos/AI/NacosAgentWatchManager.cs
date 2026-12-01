@@ -317,6 +317,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
                 intent.WatchKey = null;
                 intent.Fingerprint = null;
                 intent.PendingFingerprint = null;
+                intent.PendingWatchNotify = false;
                 intent.Dirty = true;
 
                 if (upgrade && intent.Wire is WatchWire.Http or WatchWire.Polling)
@@ -858,6 +859,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
             // The batch says the projection moved, so the state is read whatever fingerprint the
             // client thinks it holds.
             intent.PendingFingerprint = null;
+            intent.PendingWatchNotify = true;
             intent.Dirty = true;
         }
 
@@ -1069,9 +1071,53 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
     /// </remarks>
     private async Task RefreshAsync(Intent intent, CancellationToken ct)
     {
+        bool watchNotify;
+
+        lock (intent.Gate)
+        {
+            // The trigger belongs to the read that is about to happen, so it is taken once here: a
+            // read made for a notification states it, and a read the client started on its own does
+            // not inherit one from an earlier hint.
+            watchNotify = intent.PendingWatchNotify;
+            intent.PendingWatchNotify = false;
+        }
+
+        try
+        {
+            await ReadAsync(intent, watchNotify, ct).ConfigureAwait(false);
+        }
+        catch (Exception) when (watchNotify && !ct.IsCancellationRequested)
+        {
+            // The read did not happen, so the reason for it is still true: the retry has to state
+            // the trigger as well, or the server would see a read the client chose to make.
+            lock (intent.Gate)
+            {
+                intent.PendingWatchNotify = true;
+            }
+
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// Reads the state of one watch over the AI connection.
+    /// </summary>
+    /// <param name="intent">The watch.</param>
+    /// <param name="watchNotify">Whether the read is answering a watch notification.</param>
+    /// <param name="ct">A token that cancels the request.</param>
+    /// <returns>A task that completes once the state was read.</returns>
+    private async Task ReadAsync(Intent intent, bool watchNotify, CancellationToken ct)
+    {
         NacosGrpcConnection connection = await _owner.GetConnectionAsync(ct).ConfigureAwait(false);
 
         var request = new AgentDiscoveryRpcRequest { DiscoveryRequest = BuildDiscovery(intent) };
+
+        if (watchNotify)
+        {
+            // The server traces the discovery back to the hint that caused it, which is the only
+            // thing the header changes; the answer is the one a plain discovery would get.
+            request.SetHeader(NacosAIDiscoveryTrigger.Header, NacosAIDiscoveryTrigger.WatchNotify);
+        }
 
         NacosAgentDiscoveryResult? result;
 
@@ -1262,6 +1308,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
                     intent.WatchKey = null;
                     intent.Fingerprint = null;
                     intent.PendingFingerprint = null;
+                    intent.PendingWatchNotify = false;
                     intent.Dirty = false;
                     intent.UnavailableNotified = false;
                     intent.Unavailable = true;
@@ -1286,6 +1333,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
                 // A revalidation is the server asking to be read again, so it is acted on whatever the
                 // fingerprint of the last read was; the server says it cannot tell what the answer is.
                 intent.PendingFingerprint = null;
+                intent.PendingWatchNotify = true;
                 intent.Dirty = true;
             }
 
@@ -1303,6 +1351,7 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
             }
 
             intent.PendingFingerprint = notify.ObservedFingerprint;
+            intent.PendingWatchNotify = true;
             intent.Dirty = true;
         }
     }
@@ -1697,6 +1746,16 @@ internal sealed class NacosAgentWatchManager : IAsyncDisposable
 
         /// <summary>Gets or sets the fingerprint a hint announced but the read has not caught up with.</summary>
         public string? PendingFingerprint { get; set; }
+
+        /// <summary>
+        /// Gets or sets a value indicating whether the next read is answering a watch notification.
+        /// </summary>
+        /// <remarks>
+        /// The read states it as the discovery trigger header, which is how the server traces a
+        /// discovery back to the hint that caused it. The read consumes it, and puts it back when
+        /// the read fails, so a retry is still reported as the same notification's read.
+        /// </remarks>
+        public bool PendingWatchNotify { get; set; }
 
         /// <summary>Gets or sets the state last read.</summary>
         public NacosAgentDiscoveryResult? Current { get; set; }

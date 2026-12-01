@@ -976,6 +976,12 @@ changed; the caller then reads the state again through the ordinary discovery ca
 - **The state is handed over only when it moved.** A hint says the answer may have changed; a read
   that finds it did not has nothing to report, and reporting it would tell a caller that acts on every
   element that something happened.
+- **A read made for a notification says so.** The discovery that answers a hint carries
+  `X-Nacos-Agent-Discovery-Trigger: watch-notify` in its metadata, which is how the server traces the
+  read back to the notification that caused it. The same header is sent for a read the HTTP batch
+  asked for, because that answer is a notification too. The install's own read, a reconnect's read and
+  a poll on the refresh interval carry no trigger; a retry of a failed triggered read puts it back, so
+  the retry is still reported as the notification's read. The header changes nothing about the answer.
 
 #### The HTTP batch long poll
 

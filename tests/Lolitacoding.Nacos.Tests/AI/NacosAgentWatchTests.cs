@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Net;
 using System.Runtime.ExceptionServices;
+using System.Text.Json;
 using System.Threading.Channels;
 using Lolitacoding.Nacos.AI;
 using Lolitacoding.Nacos.Protocol;
@@ -90,6 +92,101 @@ public sealed class NacosAgentWatchTests
         second.ShouldNotBeNull();
         second.Version.ShouldBe("2.0.0");
         second.Description.ShouldBe("after");
+    }
+
+    [Fact]
+    public async Task WatchAgentAsync_StatesWhenAReadAnswersAHint()
+    {
+        var server = WatchServer();
+        server.OnAgentDiscovery = _ => AITest.AgentDiscovery(AITest.AgentResult());
+
+        await using NacosAIClient client = server.CreateClient(FastOptions());
+
+        await using var watch = new WatchSubscription(Watch(client, "planner"));
+
+        await watch.NextAsync(Timeout);
+
+        server.PushAgentHint(WatchKey(server), NacosAIWatchEvent.Invalidate);
+
+        await AITestServer.WaitForAsync(() => server.AgentDiscoveries.Count == 2);
+
+        // The first read is the install's own, so it states no cause. The second one exists because
+        // the server asked for it, and the trigger is how the server can trace it back to the hint.
+        server.AgentDiscoveries[0].GetHeader(NacosAIDiscoveryTrigger.Header).ShouldBeNull();
+        server.AgentDiscoveries[1].GetHeader(NacosAIDiscoveryTrigger.Header)
+            .ShouldBe(NacosAIDiscoveryTrigger.WatchNotify);
+    }
+
+    [Fact]
+    public async Task WatchAgentAsync_StatesTheTriggerAgainWhenTheReadOfAHintFails()
+    {
+        var server = WatchServer();
+        int reads = 0;
+
+        server.OnAgentDiscovery = _ => Interlocked.Increment(ref reads) switch
+        {
+            2 => AITest.AgentDiscoveryFailure(502, "The read failed."),
+            3 => AITest.AgentDiscovery(AITest.AgentResult("planner", "2.0.0")),
+            _ => AITest.AgentDiscovery(AITest.AgentResult("planner", "1.0.0")),
+        };
+
+        await using NacosAIClient client = server.CreateClient(FastOptions());
+
+        await using var watch = new WatchSubscription(Watch(client, "planner"));
+
+        (await watch.NextAsync(Timeout))!.Version.ShouldBe("1.0.0");
+
+        server.PushAgentHint(WatchKey(server), NacosAIWatchEvent.Revalidate);
+
+        (await watch.NextAsync(Timeout))!.Version.ShouldBe("2.0.0");
+
+        // The retry exists because the first read of the hint failed, not because the client decided
+        // to look again, so it carries the same trigger as the read it repeats.
+        server.AgentDiscoveries.Count.ShouldBe(3);
+        server.AgentDiscoveries[1].GetHeader(NacosAIDiscoveryTrigger.Header)
+            .ShouldBe(NacosAIDiscoveryTrigger.WatchNotify);
+        server.AgentDiscoveries[2].GetHeader(NacosAIDiscoveryTrigger.Header)
+            .ShouldBe(NacosAIDiscoveryTrigger.WatchNotify);
+    }
+
+    [Fact]
+    public async Task WatchAgentAsync_StatesWhenAReadAnswersABatchNotification()
+    {
+        int polls = 0;
+
+        var http = new AIHttpTestServer(async (_, request, ct) =>
+        {
+            if (Interlocked.Increment(ref polls) > 1)
+            {
+                return await PendingAnswerAsync(ct);
+            }
+
+            string form = await request.Content!.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+            return AIHttpTestServer.WatchBatch(GenerationOf(form), WatchIdOf(form));
+        });
+
+        var server = WatchServer(httpHandler: http);
+        int reads = 0;
+
+        server.OnAgentDiscovery = _ => AITest.AgentDiscovery(
+            AITest.AgentResult(
+                "planner",
+                Interlocked.Increment(ref reads) == 1 ? "1.0.0" : "2.0.0"));
+
+        await using NacosAIClient client = server.CreateClient(FastOptions(NacosAgentWatchTransport.Http));
+
+        await using var watch = new WatchSubscription(Watch(client, "planner"));
+
+        (await watch.NextAsync(Timeout))!.Version.ShouldBe("1.0.0");
+        (await watch.NextAsync(Timeout))!.Version.ShouldBe("2.0.0");
+
+        // The batch answer is a notification too: the server said the projection moved, so the read
+        // it causes states the same trigger a gRPC hint would.
+        server.AgentDiscoveries.Count.ShouldBe(2);
+        server.AgentDiscoveries[0].GetHeader(NacosAIDiscoveryTrigger.Header).ShouldBeNull();
+        server.AgentDiscoveries[1].GetHeader(NacosAIDiscoveryTrigger.Header)
+            .ShouldBe(NacosAIDiscoveryTrigger.WatchNotify);
     }
 
     [Fact]
@@ -649,6 +746,43 @@ public sealed class NacosAgentWatchTests
     /// <returns>The watch key.</returns>
     private static string WatchKey(AITestServer server) =>
         string.Concat("watch-", server.AgentSubscribes[0].ClientWatchId);
+
+    /// <summary>Reads the generation a batch long poll carried.</summary>
+    /// <param name="form">The form the client sent.</param>
+    /// <returns>The generation.</returns>
+    private static long GenerationOf(string form)
+    {
+        foreach (string pair in form.Split('&'))
+        {
+            if (pair.StartsWith("generation=", StringComparison.Ordinal))
+            {
+                return long.Parse(
+                    Uri.UnescapeDataString(pair["generation=".Length..]),
+                    CultureInfo.InvariantCulture);
+            }
+        }
+
+        throw new InvalidOperationException("The batch long poll carried no generation.");
+    }
+
+    /// <summary>Reads the identifier of the first watch a batch long poll carried.</summary>
+    /// <param name="form">The form the client sent.</param>
+    /// <returns>The client watch identifier.</returns>
+    private static string WatchIdOf(string form)
+    {
+        foreach (string pair in form.Split('&'))
+        {
+            if (pair.StartsWith("watches=", StringComparison.Ordinal))
+            {
+                using JsonDocument watches = JsonDocument.Parse(
+                    Uri.UnescapeDataString(pair["watches=".Length..]));
+
+                return watches.RootElement[0].GetProperty("clientWatchId").GetString()!;
+            }
+        }
+
+        throw new InvalidOperationException("The batch long poll carried no watches.");
+    }
 
     /// <summary>Reads the last reply the client sent for a pushed hint.</summary>
     /// <param name="server">The server.</param>

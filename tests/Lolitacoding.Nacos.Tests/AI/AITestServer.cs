@@ -565,7 +565,10 @@ internal sealed class AITestServer
 
             case "AgentDiscoveryRpcRequest":
             {
-                AgentDiscoveryRpcRequest request = PayloadCodec.Decode<AgentDiscoveryRpcRequest>(payload)!;
+                // Decoded as a request rather than a body so the headers the client sent in the gRPC
+                // metadata are on the bean: the discovery trigger is one of them.
+                AgentDiscoveryRpcRequest request =
+                    PayloadCodec.DecodeRequest<AgentDiscoveryRpcRequest>(payload);
 
                 lock (_agentDiscoveries)
                 {

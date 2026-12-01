@@ -79,6 +79,23 @@ internal static class NacosAIWatchEvent
 }
 
 /// <summary>
+/// The header that states why a RAD agent discovery was made.
+/// </summary>
+/// <remarks>
+/// Values come from <c>com.alibaba.nacos.api.ai.constant.AiConstants.Agent</c>. The server traces a
+/// discovery back to the watch notification that caused it, so the header changes nothing about the
+/// answer; it only lets the client be honest about why it asked.
+/// </remarks>
+internal static class NacosAIDiscoveryTrigger
+{
+    /// <summary>The name of the header.</summary>
+    public const string Header = "X-Nacos-Agent-Discovery-Trigger";
+
+    /// <summary>The value for a read that answers a watch notification.</summary>
+    public const string WatchNotify = "watch-notify";
+}
+
+/// <summary>
 /// The capability contract an AI client binding exposes over HTTP.
 /// </summary>
 /// <remarks>
