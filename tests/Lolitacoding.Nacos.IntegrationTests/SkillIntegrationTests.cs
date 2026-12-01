@@ -231,7 +231,10 @@ public sealed class SkillIntegrationTests
 
         (await changes.MoveNextAsync()).ShouldBeTrue();
         changes.Current.ShouldNotBeNull();
+        changes.Current.Name.ShouldBe(skillName);
         changes.Current.Version.ShouldBe(FirstVersion);
+        changes.Current.Md5.ShouldNotBeNullOrWhiteSpace();
+        changes.Current.Archive.IsEmpty.ShouldBeFalse();
 
         await NacosHttp.PublishSkillAsync(
             http,

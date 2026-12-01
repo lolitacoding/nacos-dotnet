@@ -36,8 +36,10 @@ public sealed class NacosSkillSubscriptionTests
         NacosSkill? first = await subscription.NextAsync(Timeout);
 
         // The current state is published first so a consumer can initialise from the same path that
-        // handles later changes.
+        // handles later changes, and it carries the name the skill was read by as well as the hash
+        // the next read compares against.
         first.ShouldNotBeNull();
+        first.Name.ShouldBe("hello");
         first.Version.ShouldBe("1.0.0");
         first.Md5.ShouldBe("hash-1");
         first.Archive.ToArray().ShouldBe(V1);
