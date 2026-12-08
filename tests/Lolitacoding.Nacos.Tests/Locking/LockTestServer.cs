@@ -1,3 +1,4 @@
+using Lolitacoding.Nacos.Auth;
 using Lolitacoding.Nacos.Internal;
 using Lolitacoding.Nacos.Locking;
 using Lolitacoding.Nacos.Protocol;
@@ -73,8 +74,14 @@ internal sealed class LockTestServer
     /// The clock the client uses, or <see langword="null"/> for the system one. A fake clock is what
     /// makes the renewal intervals testable.
     /// </param>
+    /// <param name="authProvider">
+    /// The identity the connection presents, or <see langword="null"/> for none. Passing one lets a
+    /// test read the headers the transport attached to a lock request.
+    /// </param>
     /// <returns>The client.</returns>
-    public NacosLockClient CreateClient(TimeProvider? timeProvider = null)
+    public NacosLockClient CreateClient(
+        TimeProvider? timeProvider = null,
+        INacosAuthProvider? authProvider = null)
     {
         var options = new NacosOptions
         {
@@ -89,7 +96,8 @@ internal sealed class LockTestServer
             Factory,
             timeProvider ?? TimeProvider.System,
             NullLoggerFactory.Instance,
-            new Random(1234));
+            new Random(1234),
+            authProvider);
     }
 
     private Payload Handle(Payload payload)
@@ -99,7 +107,9 @@ internal sealed class LockTestServer
             return FakeServerCheck.Responding()(payload);
         }
 
-        LockOperationRequest request = PayloadCodec.Decode<LockOperationRequest>(payload)!;
+        // DecodeRequest, rather than Decode, so the headers the transport put in the envelope are
+        // visible on the recorded request: authentication is one of the things a lock test checks.
+        LockOperationRequest request = PayloadCodec.DecodeRequest<LockOperationRequest>(payload);
 
         lock (_operations)
         {

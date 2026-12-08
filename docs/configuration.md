@@ -69,6 +69,11 @@ exclusive; `Validate()` rejects a configuration that sets more than one.
   is re-read periodically. Every connection shares the one instance, so it must be safe for
   concurrent use; the client never disposes it.
 
+Whichever source is used, it is attached to every module, including the distributed lock's lazily
+opened connection. From the 3.3.1 line a lock operation is authorized as a write on a `lock`
+resource named by the lock key, with no namespace or group; a deployment that restricts permissions
+has to grant that write, or the server answers `403 NO_RIGHT`.
+
 ```csharp
 // A token minted elsewhere: no login request, no refresh.
 var options = new NacosOptions

@@ -106,7 +106,14 @@ endpoint itself answers `409` once an administrator is in place. Note also that 
 only way to write a configuration over HTTP: the v3 administration API needs a token even when the
 authentication plugin is switched off, and the client-facing v3 API reads only.
 
-Aliyun MSE `AccessKey`/`SecretKey` authentication is **not** implemented in v1.
+Aliyun MSE `AccessKey`/`SecretKey` authentication is available through `NacosOptions.Ram`
+(`NacosRamOptions`): every request is signed instead of carrying a token. The open-source server
+ships no RAM verifier, so the signature only matters against a compatible deployment. See
+[configuration](configuration.md#authentication).
+
+A lock is authorized as a write on the `lock` resource named by its key, with no namespace or
+group. A server from the 3.3.1 line on enforces that for an auth-enabled deployment, so a
+restricted identity needs the grant; 3.3.0 does not check it.
 
 ## Is TLS supported?
 

@@ -390,6 +390,12 @@ and its own request names:
 > The handshake cannot tell the two apart: a 3.2 server advertises `lock = true` just as a 3.3 one
 > does.
 
+- From the 3.3.1 line every lock operation is authorized as a **write** on a `lock` resource named
+  by `lockInstance.key`; that resource has no namespace or group. The client presents the identity
+  the rest of the SDK does: `accessToken` for token authentication and only `ak` for RAM, which is
+  what the official lock client sends. A restricted deployment therefore has to grant write on
+  `lock/<key>` (the official CI grants `*:*:lock/*`); without it, and for an anonymous connection,
+  the server answers `403 NO_RIGHT`. A 3.3.0 server does not check lock authorization at all.
 - One request type carries every operation. `LockOperationRequest` holds a `LockInstance` and an
   `lockOperationEnum` naming the operation: `ACQUIRE`, `RELEASE`, `RENEW` or `CANCEL_WAIT`. An enum
   value the server keeps for itself, `EXPIRE`, is never sent by a client.

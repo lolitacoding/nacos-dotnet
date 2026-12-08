@@ -703,7 +703,9 @@ The comparison also confirmed what is already covered, so it is not re-opened by
   service listing, reconnect replay of registrations and subscriptions, local snapshot failover,
   load balancing (including the weighted-random selection behind `selectOneHealthyInstance`).
 - **Lock**: acquire with wait semantics, reentrancy, watchdog renewal (`renew`, 3.3), release and
-  notifications.
+  notifications. Authorization is the server's own contract: from the 3.3.1 line each operation is
+  a write on the `lock` resource named by the key, and the client presents the same token, or RAM
+  `ak`, that every other request carries.
 - **AI registry**: prompt, skill (including the archive `NacosSkill.Archive`, which is Java's
   `downloadSkillZip`), agent-spec, MCP server, agent-card and RAD agent reads and subscriptions;
   prompt resolution by version and label, read over gRPC or HTTP by

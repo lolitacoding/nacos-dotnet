@@ -663,6 +663,10 @@ This is the **3.3** lock service. The module a 3.2 server runs is an earlier con
 boolean `result` and no `lockResult`, and `NACOS_LOCK` as its only lock type. What that means for a
 caller is recorded in the [protocol notes](protocol-notes.md#distributed-lock-specifics).
 
+Every operation is authorized as a **write** on a `lock` resource named by `lockInstance.key`; the
+resource has no namespace or group. The handler enforces that contract from the 3.3.1 line on;
+3.3.0 accepts the same requests without an authorization check.
+
 `LockOperationRequest` (client → server, `AbstractLockRequest.getModule()` = `"lock"`):
 
 | Field | Type | Notes |

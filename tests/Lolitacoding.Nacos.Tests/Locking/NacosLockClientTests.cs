@@ -1,7 +1,9 @@
+using Lolitacoding.Nacos.Auth;
 using Lolitacoding.Nacos.Locking;
 using Lolitacoding.Nacos.Protocol;
 using Lolitacoding.Nacos.Protocol.Generated;
 using Lolitacoding.Nacos.Protocol.Messages;
+using Lolitacoding.Nacos.Tests.Auth;
 using Lolitacoding.Nacos.Tests.Transport;
 
 namespace Lolitacoding.Nacos.Tests.Locking;
@@ -50,6 +52,52 @@ public sealed class NacosLockClientTests
             PayloadCodec.Decode<ConnectionSetupRequest>(server.Stream.Written[0])!;
 
         setup.Labels![ProtocolHeaders.Module].ShouldBe("lock");
+    }
+
+    [Fact]
+    public async Task AcquireAsync_PresentsTheAccessTokenOnTheLockRequest()
+    {
+        // From the 3.3.1 line the server authorizes a lock as a write on the resource named by the
+        // key, so an auth-enabled deployment only works if the lazily opened lock connection carries
+        // the same identity as every other module.
+        var server = new LockTestServer();
+        var auth = new FakeAuthProvider("lock-token");
+        await using NacosLockClient client = server.CreateClient(authProvider: auth);
+
+        server.OnOperation = _ => LockTest.Success(1);
+
+        await client.AcquireAsync(new NacosLockKey("order-42"), ct: TestContext.Current.CancellationToken);
+
+        server.Operations[0].Headers[ProtocolHeaders.AccessToken].ShouldBe("lock-token");
+    }
+
+    [Fact]
+    public async Task AcquireAsync_SendsOnlyTheAccessKeyUnderRam()
+    {
+        // The official lock client's security headers are a RAM access key and nothing else: the
+        // lock resource has no signing format. This pins that choice so a later change does not
+        // start sending a signature the server would ignore or reject.
+        var server = new LockTestServer();
+        var auth = new NacosRamAuthProvider(
+            new NacosRamOptions
+            {
+                AccessKey = "lock-access-key",
+                SecretKey = "lock-secret-key",
+                SignatureRegionId = "cn-hangzhou",
+            },
+            TimeProvider.System,
+            "public");
+        await using NacosLockClient client = server.CreateClient(authProvider: auth);
+
+        server.OnOperation = _ => LockTest.Success(1);
+
+        await client.AcquireAsync(new NacosLockKey("order-42"), ct: TestContext.Current.CancellationToken);
+
+        LockOperationRequest request = server.Operations[0];
+        request.Headers["ak"].ShouldBe("lock-access-key");
+        request.Headers.ShouldNotContainKey("data");
+        request.Headers.ShouldNotContainKey("signature");
+        request.Headers.ShouldNotContainKey("signatureVersion");
     }
 
     [Fact]
