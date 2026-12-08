@@ -552,13 +552,18 @@ The listener path was corrected at the same time. It already sent the held hash,
 as a `NacosServerException` and was logged as `ContentFetchFailed` (4029). It is now treated as what
 it is — an unchanged value — and logged as `ChangeIgnored` (4008) instead.
 
-### P3-18: getSubscribeServices
+### P3-18: `getSubscribeServices`
 
 Java returns the `ServiceInfo` list the client currently subscribes to, which the console and
-diagnostics use to show what a process is watching. Here a subscription exists only as the
-`IAsyncEnumerable` the caller holds and the internal registration the client keeps, and nothing
-enumerates it. A read-only `SubscribedServices` property would close it; it needs the client to
-expose its registration table without letting a caller mutate it.
+diagnostics use to show what a process is watching. This client exposes
+`INacosNamingClient.GetSubscribedServices()`, which reads the same subscription table the push path
+walks and sends nothing, so it answers while the connection is down. The shape is
+`NacosServiceSubscription` rather than `NacosServiceInfo`: a subscription is a service plus the
+cluster filter it was opened with, and an empty `Instances` list on a Java `ServiceInfo` would read
+as "no instances" rather than "no read was made". Two filters of one service are two entries, and
+two consumers that share a filter share one. An entry appears once the subscription's iterator has
+resumed past its first `yield`, which is when the server subscription is registered, and disappears
+when its last consumer stops enumerating.
 
 ### P3-19: client configuration metrics
 
@@ -598,12 +603,15 @@ against a 3.4 server.
 ### P3-20: ServiceInfo bookkeeping
 
 Java's `ServiceInfo` also carries `cacheMillis`, `lastRefTime`, `allIPs` and
-`reachProtectionThreshold`. `NacosServiceInfo` carries the key, the instances, the clusters, the
-checksum and `FromLocalCache`. The first two are what a caller needs to say "this list is forty
-seconds old"; `allIPs` and `reachProtectionThreshold` describe the server's own protection mode and
-are only meaningful together with the client-side failover cache Java keeps, which this library
-implements differently (per-instance snapshots rather than one service cache). Adding `CacheMillis`
-and `LastRefTime` is cheap; the other two should wait for a consumer.
+`reachProtectionThreshold`, and `NacosServiceInfo` now exposes all four as `CacheMillis`,
+`LastRefTime`, `AllIPs` and `ReachProtectionThreshold`. The first two let a caller say "this list is
+forty seconds old" without keeping a clock: a query answer and a push both carry the server's
+timestamp, and a state served from the local snapshot reports zero because a disk record has no
+server stamp. The other two describe the server's own protection mode �� `AllIPs` says the answer
+kept unhealthy instances because the threshold was reached, and `ReachProtectionThreshold` says the
+server reported it �� so a caller can tell a protected list from a healthy one. They are exposed as
+the wire explains them rather than folded into the failover cache, which this library implements
+differently, as per-instance snapshots rather than one service cache.
 
 ### P3-21: authentication variants
 
@@ -677,8 +685,36 @@ reconnect replay still restores what the connection took with it.
 
 `namingPushEmptyProtection` (default `false`) makes the Java client keep the list it has when a push
 carries no instances, so an empty failover cache or a server that is still starting cannot wipe a
-working view. Here an empty push replaces the list. The option is off by default upstream, so this is
-a compatibility knob rather than a capability gap.
+working view. `NacosNamingOptions.PushEmptyProtection` is the same opt-in and is off by default.
+When it is on, a push whose hosts are all unhealthy or all weighted zero is treated as a likely
+empty answer and the last good list is kept (log event 5022). A push that carries no host list at
+all is always ignored, because there is nothing to apply; a direct query is not guarded and reports
+what the server says.
+
+## Deliberate differences from Java
+
+These are not gaps. Each is either an addition with no Java counterpart or a place where this
+client deliberately behaves differently.
+
+- **The origin of a subscription element.** Java delivers the initial state, the subscription
+  response's state, a reconnect replay and a server push through one listener and exposes no public
+  marker of which is which. This client's subscription is an `IAsyncEnumerable` whose first element
+  is the state known when it opened, so it adds `NacosServiceChange.IsFromPush`: `false` for the
+  initial element, the subscription answer and the reconnect replay, and `true` only for a state the
+  server pushed. A caller that wants Java's "every state is a state" model can ignore the flag.
+- **A migration fence is retried, not fatal.** During activation, Java's `AgentWatchManager` keeps
+  a watch only for a not-found discovery or binding failure; any other failure there removes the
+  local intent, so a `50105 AGENT_MIGRATION_IN_PROGRESS` while a watch is first being bound ends it.
+  This client retries `50105`: an initial discovery or binding that is fenced is tried again after a
+  jittered backoff, and a termination push carrying `50105` tells the readers the agent is not
+  served before the watch is installed again. The server's migration is temporary, and a watch that
+  survives it is more useful than one the caller has to recreate when the migration finishes.
+- **`NacosAgentWatchTransport.Polling`, and `Auto` ending there.** Java's `AgentTransportMode`
+  chooses gRPC, HTTP or `AUTO` between those two. This client adds `Polling`, which never installs a
+  watch and re-reads at `NacosAIOptions.CacheRefreshInterval`, and lets `Auto` fall back to it when
+  neither push transport can be installed. It exists for a deployment that blocks long polls
+  outright; `Grpc` and `Http` keep the Java transport choices, and the fallback to polling is the
+  addition.
 
 ## Standing non-goals
 
@@ -714,8 +750,9 @@ The comparison also confirmed what is already covered, so it is not re-opened by
   with a per-module `AgentTransportMode` (S4 of P1-15); MCP release with `createDraft`; agent card
   release with `registrationType` and `setAsLatest`; endpoint registration, single or as one batch
   that replaces the set (`BatchAgentEndpointRequest`), with reconnect replay; RAD endpoint
-  publication batch (`AgentEndpointRegisterRpcRequest`); RAD watch
-  over gRPC; local snapshot failover.
+  publication batch (`AgentEndpointRegisterRpcRequest`); RAD watch over gRPC hints or the HTTP batch
+  long poll, with `X-Nacos-Agent-Discovery-Trigger: watch-notify` on the discoveries a notification
+  caused and on neither the install, the reconnect read nor a poll; local snapshot failover.
 - **Client basics**: multi-server failover, ability negotiation, TLS, authentication and token
   refresh, metrics and tracing through `NacosDiagnostics`.
 
