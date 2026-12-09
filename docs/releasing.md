@@ -26,11 +26,11 @@ All gates, then the push:
 
 | Job | What it proves |
 | --- | --- |
-| Build and unit tests | Release build with warnings as errors, 900+ unit tests |
+| Build and unit tests | Release build with warnings as errors, the full unit suite |
 | Native AOT publish | the sample still publishes under `win-x64` with every `IL2xxx`/`IL3xxx` warning an error |
 | Integration tests (three jobs) | the base suite on 3.0.2, 3.2.4 and 3.3.0, the AI registry on 3.2.4, the agent registry and lock service on 3.3.0 |
 | Pack and validate | exactly seven `.nupkg` and seven `.snupkg`, each with its `lib/net11.0` assembly, README and nuspec |
-| Publish | downloads that artifact and pushes it; it never re-packs |
+| Publish | downloads that artifact, signs in through nuget.org with the GitHub OIDC token and pushes it; it never re-packs |
 
 The publish job needs all of the above. It also requires the repository variable
 `NUGET_PUBLISH_ENABLED` to be `true`; while it is unset or `false` the job is skipped and a tag is a
@@ -38,46 +38,45 @@ full rehearsal of everything except the push.
 
 ## Publishing
 
-Publishing uses an API key today:
+Publishing uses nuget.org's trusted publishing, so the repository stores no long-lived key. Three
+things are set up once:
 
-- Repository variable `NUGET_PUBLISH_ENABLED` = `true`.
-- Repository secret `NUGET_API_KEY` = a nuget.org key scoped to push new packages and
-  `Lolitacoding.*`.
+1. On nuget.org, with two-factor authentication enabled, add a Trusted Publishing policy for
+   repository owner `lolitacoding`, repository `nacos-dotnet`, workflow file `ci.yml` and no
+   environment.
+2. In the GitHub repository, add the secret `NUGET_USER` holding the nuget.org profile name (not
+   the email address).
+3. Add the repository variable `NUGET_PUBLISH_ENABLED` = `true`.
 
-With both set, pushing a tag publishes. `--skip-duplicate` makes a re-run of the same tag harmless:
-a version that is already on the feed is skipped instead of failing the job.
+At publish time the job exchanges the GitHub OIDC token for a nuget.org key. The key is valid for
+one hour and an OIDC token can be exchanged only once, so the login step sits immediately before
+the push and a re-run requests a fresh key. `--skip-duplicate` makes that re-run harmless: a
+version that is already on the feed is skipped instead of failing the job.
 
 To rehearse without publishing, push the tag while `NUGET_PUBLISH_ENABLED` is unset, confirm every
 job is green and that the `nuget-packages` artifact holds the expected version for all seven ids,
 then set the variable and re-run the workflow from the Actions tab. A re-run keeps the tag as its
-ref, so the publish condition still holds.
+ref, so the publish condition still holds. The policy and `NUGET_USER` are only read by the publish
+job, so they can be added at the same time as the variable.
 
 A published version can be unlisted but not replaced, so a fix is always a new tag.
 
-## Trusted publishing
+## API key fallback
 
-nuget.org supports GitHub OIDC trusted publishing, which removes the long-lived key. The publish job
-already grants `id-token: write`, so the switch is a policy plus one step:
+A deployment that cannot use GitHub OIDC can publish with a long-lived key instead. Add the secret
+`NUGET_API_KEY`, scoped to push new packages and `Lolitacoding.*`, and replace the login step with
+the key itself:
 
-1. On nuget.org, add a trusted publishing policy for owner `lolitacoding`, repository
-   `nacos-dotnet` and workflow file `ci.yml`.
-2. Add a repository variable `NUGET_USER` holding the nuget.org account name.
-3. Replace the push step with a login step and use the key it returns:
+```yaml
+- run: >
+    dotnet nuget push ./artifacts/*.nupkg
+    --api-key ${{ secrets.NUGET_API_KEY }}
+    --source https://api.nuget.org/v3/index.json
+    --skip-duplicate
+```
 
-   ```yaml
-   - uses: NuGet/login@v1
-     id: login
-     with:
-       user: ${{ vars.NUGET_USER }}
-
-   - run: >
-       dotnet nuget push ./artifacts/*.nupkg
-       --api-key ${{ steps.login.outputs.NUGET_API_KEY }}
-       --source https://api.nuget.org/v3/index.json
-       --skip-duplicate
-   ```
-
-4. Delete `NUGET_API_KEY` once a release has gone through this path.
+Rotate the key before it expires. This is otherwise the same path: the tag, the gates and
+`--skip-duplicate` are unchanged.
 
 ## First release checklist
 
@@ -86,5 +85,6 @@ already grants `id-token: write`, so the switch is a policy plus one step:
    left uncommitted.
 3. `git tag v0.1.0-preview.1 && git push origin v0.1.0-preview.1`.
 4. Every job except Publish is green and the artifact contains `0.1.0-preview.1` for all seven ids.
-5. Set `NUGET_PUBLISH_ENABLED` and `NUGET_API_KEY`, then re-run the workflow.
+5. Add the nuget.org trusted publishing policy and the `NUGET_USER` secret, set
+   `NUGET_PUBLISH_ENABLED`, then re-run the workflow.
 6. Check the seven package pages on nuget.org, then create the GitHub release from the tag.
