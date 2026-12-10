@@ -44,4 +44,4 @@ PAT：`actions/configure-pages`、`upload-pages-artifact` 和 `deploy-pages` 都
 - 页面上的版本对照表来自 `docs/faq.md` 与 `docs/releasing.md`，Nacos 支持范围变了要同步。
 - 代码示例必须能编译：它们是从 README 与 `docs/quickstart.md` 抄来的，改了 API 记得一起改。
   配置 watch 的示例使用 `NacosConfigWatchEvent` 的联合类型分支。
-- 数字（单元测试 1083、集成测试 77）会随仓库变化，发版前顺手更新。
+- 数字（单元测试 1077、集成测试 77）会随仓库变化，发版前顺手更新。

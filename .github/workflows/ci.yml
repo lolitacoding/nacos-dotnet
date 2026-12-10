@@ -274,24 +274,22 @@ jobs:
           -p:ContinuousIntegrationBuild=true
 
       - name: Validate the packages
-        # A real check of what the publish job is about to push: exactly the seven libraries, each
+        # A real check of what the publish job is about to push: exactly the five libraries, each
         # with its symbols, its README, its nuspec and its net11.0 assembly. An empty or partial
         # artifacts directory must fail here rather than at the feed.
         run: |
           count_pkg=$(find ./artifacts -maxdepth 1 -name '*.nupkg' | wc -l)
           count_sym=$(find ./artifacts -maxdepth 1 -name '*.snupkg' | wc -l)
           echo "nupkg=$count_pkg snupkg=$count_sym"
-          test "$count_pkg" -eq 7
-          test "$count_sym" -eq 7
+          test "$count_pkg" -eq 5
+          test "$count_sym" -eq 5
 
           for assembly in \
             Lolitacoding.Nacos \
             Lolitacoding.Nacos.AspNetCore \
             Lolitacoding.Nacos.Extensions.Configuration \
             Lolitacoding.Nacos.Extensions.DependencyInjection \
-            Lolitacoding.Nacos.Extensions.ServiceDiscovery \
-            Lolitacoding.Aspire.Hosting.Nacos \
-            Lolitacoding.Aspire.Nacos; do
+            Lolitacoding.Nacos.Extensions.ServiceDiscovery; do
             pkg=$(find ./artifacts -maxdepth 1 -name "$assembly.[0-9]*.nupkg" -print -quit)
             test -n "$pkg" || { echo "$assembly: no package was produced"; exit 1; }
             find ./artifacts -maxdepth 1 -name "$assembly.[0-9]*.snupkg" | grep -q . \

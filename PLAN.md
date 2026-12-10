@@ -17,7 +17,7 @@
 
 ## 2. 命名与仓库结构
 
-仓库名：`nacos-dotnet`（一个服务一个仓库；Aspire 相关项目后续拆分到独立的 Aspire 仓库）。NuGet 前缀 `Lolitacoding.*`。
+仓库名：`nacos-dotnet`（一个服务一个仓库；Aspire 相关项目已拆分到独立的 [`lolitacoding/aspire`](https://github.com/lolitacoding/aspire) 仓库）。NuGet 前缀 `Lolitacoding.*`。
 
 ```
 Lolitacoding.Nacos/
@@ -31,20 +31,18 @@ Lolitacoding.Nacos/
 │  ├─ Lolitacoding.Nacos.Extensions.DependencyInjection/       # DI 注册、Options
 │  ├─ Lolitacoding.Nacos.Extensions.Configuration/             # IConfigurationProvider（配置热更新）
 │  ├─ Lolitacoding.Nacos.Extensions.ServiceDiscovery/          # Microsoft.Extensions.ServiceDiscovery 集成
-│  ├─ Lolitacoding.Nacos.AspNetCore/                           # 服务自动注册/注销 HostedService
-│  ├─ Lolitacoding.Aspire.Hosting.Nacos/                       # Aspire AppHost 编排集成（AddNacos 容器资源）
-│  └─ Lolitacoding.Aspire.Nacos/                               # Aspire 客户端集成（AddNacosClient 连接字符串）
+│  └─ Lolitacoding.Nacos.AspNetCore/                           # 服务自动注册/注销 HostedService
 ├─ tests/
 │  ├─ Lolitacoding.Nacos.Tests/                # 单元测试
 │  └─ Lolitacoding.Nacos.IntegrationTests/     # 基于 Testcontainers 的集成测试
 ├─ samples/
 │  ├─ Sample.ConfigConsole/
 │  ├─ Sample.AspNetCore/
-│  └─ Sample.Aspire.AppHost/                   # Aspire 编排示例（Nacos 容器 + Sample.AspNetCore）
+│  └─ Sample.AIRegistry/
 └─ docs/
 ```
 
-依赖方向：`Core` ← `Extensions.DependencyInjection` ← (`Extensions.Configuration`, `Extensions.ServiceDiscovery`, `AspNetCore`, `Aspire.Nacos`)。`Aspire.Hosting.Nacos` 只依赖 `Aspire.Hosting`，不依赖核心库。核心库**不得**依赖 ASP.NET Core 或 DI 抽象以外的框架包。
+依赖方向：`Core` ← `Extensions.DependencyInjection` ← (`Extensions.Configuration`, `Extensions.ServiceDiscovery`, `AspNetCore`)。核心库**不得**依赖 ASP.NET Core 或 DI 抽象以外的框架包。Aspire 集成只依赖 `Aspire.Hosting` 与核心包，位于独立仓库。
 
 ## 3. 全局约定（AI 必须遵守）
 
@@ -134,8 +132,8 @@ INacosClientFactory / NacosClient
 - [ ] **T4.3** `AspNetCore`：`app.UseNacosRegistration()` 或 `AddNacosServiceRegistration()`，启动后自动注册（地址从 `IServer` 绑定地址推断，可手动覆盖），关闭时注销；健康检查元数据。
 - [ ] **T4.4** `Extensions.ServiceDiscovery`：`services.AddNacosServiceDiscovery()` 注册 `IServiceEndpointProvider`，使 `Microsoft.Extensions.ServiceDiscovery` 的 `ServiceEndpointResolver` / `HttpClient` 能解析 Nacos 服务名（`nacos://service` 或裸名）；订阅服务变更触发端点重新解析。
   - 验收：`AddNacosServiceDiscovery` 后 `http://nacos://service/` 可解析为 Nacos 实例；服务上下线推送能在无需轮询下刷新端点。
-- [ ] **T4.5** `Aspire.Hosting.Nacos` + `Aspire.Nacos`：`builder.AddNacos("nacos")` 在 Aspire AppHost 中编排 Nacos 容器（standalone、可选鉴权、数据卷、就绪健康检查）；宿主端口不写死，由 Aspire 动态分配（容器内仍为 8848/9848/9849 与 3.x 独立 Web 控制台的 8080），资源把已发布的 gRPC 端口作为连接属性注入，`AddNacosClient()` 用 `NACOS_PORT` 与 `NACOS_GRPCPORT` 的差值设置 `NacosOptions.GrpcPortOffset`，不再假设 gRPC 端口固定为主端口 +1000；`httpPort`/`grpcPort` 等显式参数与 `With*Port` 帮助方法仍可用于固定映射。
-  - 验收：`samples/Sample.Aspire.AppHost` 生成的 manifest 含 `nacos` 容器资源与 `sample-api` 的 `ConnectionStrings__nacos` 及连接属性；`WaitFor(nacos)` 在就绪健康检查通过后再启动依赖服务；两端包协同时客户端按实际发布的 gRPC 端口连接。
+- [ ] **T4.5** `Aspire.Hosting.Nacos` + `Aspire.Nacos`（已拆分至 [`lolitacoding/aspire`](https://github.com/lolitacoding/aspire) 仓库）：`builder.AddNacos("nacos")` 在 Aspire AppHost 中编排 Nacos 容器（standalone、可选鉴权、数据卷、就绪健康检查）；宿主端口不写死，由 Aspire 动态分配（容器内仍为 8848/9848/9849 与 3.x 独立 Web 控制台的 8080），资源把已发布的 gRPC 端口作为连接属性注入，`AddNacosClient()` 用 `NACOS_PORT` 与 `NACOS_GRPCPORT` 的差值设置 `NacosOptions.GrpcPortOffset`，不再假设 gRPC 端口固定为主端口 +1000；`httpPort`/`grpcPort` 等显式参数与 `With*Port` 帮助方法仍可用于固定映射。
+  - 验收：`samples/Nacos/Sample.Nacos.AppHost`（位于 Aspire 仓库）生成的 manifest 含 `nacos` 容器资源与 `sample-api` 的 `ConnectionStrings__nacos` 及连接属性；`WaitFor(nacos)` 在就绪健康检查通过后再启动依赖服务；两端包协同时客户端按实际发布的 gRPC 端口连接。
   - M4 验收：`samples/Sample.AspNetCore` 可运行，修改 Nacos 配置后应用内 `IOptionsMonitor` 值实时变化。
 
 ### M5 · 发布前打磨
@@ -255,7 +253,7 @@ v0.1 已完成 Config / Naming / DI / Configuration / ServiceDiscovery / Aspire�
   - **变更判定依赖了服务器不发的字段**：推送里的 `serviceInfo.checksum` 恒为空串，旧实现“checksum 相同即忽略”，会把**每一条**推送当作重复丢掉。改为复刻 Java `ServiceInfoHolder.processServiceInfo` → `InstancesDiffer.doDiff`：按地址（`ip:port`）比较两边实例表并逐项比较实例描述（权重 / 集群 / 健康 / 可用 / 临时 / 元数据 / `instanceId`），顺序无关；另按 `lastRefTime` 丢弃早于已应用状态的推送（每条推送各自在独立任务上落地，旧状态可能后完成），新增日志事件 5012。
   - 单元测试此前用“顶栏也带身份字段”的脚本推送，正好掩盖了这两个缺陷；已改为服务器实际发送的形状（只带 `serviceInfo`），见 `NacosNamingClientTests.Push` 的说明。
 - 两个协议缺口（当时记为“留待阶段 4”）：连接尚未建立时请求直接抛 `NacosConnectionException`，重连期间的请求不排队等待；监听/订阅的快照与注册之间非原子。两者已由 G1 / G2 关闭（见下）。
-- 文档：`docs/faq.md`、`docs/protocol-notes.md`、`docs/protocol-grpc-spec.md` §3.13、`README.md`、`docs/aspire.md` 与 `NacosLockTypes` 注释写明 3.3 要求及 3.2 的降级行为。
+- 文档：`docs/faq.md`、`docs/protocol-notes.md`、`docs/protocol-grpc-spec.md` §3.13、`README.md`、`docs/nacos.md`（现位于 Aspire 仓库）与 `NacosLockTypes` 注释写明 3.3 要求及 3.2 的降级行为。
 
 验收（阶段级）：单元测试 **360 个全绿**（覆盖获取/释放/续租/超时/重入/等待通知）；与真实服务器集成 **21 个用例全绿（3m54s）**：锁的 4 个用例跑在 `nacos/nacos-server:v3.3.0-RC`，其余（配置 / 命名 / 传输 / 鉴权）跑在受支持的最老 3.x 版本 `nacos/nacos-server:v3.0.2`。
 

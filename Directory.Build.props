@@ -69,7 +69,7 @@
     <PackageReference Include="MinVer" PrivateAssets="all" />
     <PackageReference Include="Microsoft.SourceLink.GitHub" PrivateAssets="all" />
     <!-- The icon is shared by every package, so it travels with the shared metadata
-         instead of being repeated in seven project files. -->
+         instead of being repeated in five project files. -->
     <None Include="$(MSBuildThisFileDirectory)assets\icon.png" Pack="true" PackagePath="\" Visible="false" />
   </ItemGroup>
 

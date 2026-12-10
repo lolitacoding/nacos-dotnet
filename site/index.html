@@ -81,7 +81,7 @@
         </div>
         <dl class="hero-stats">
           <div><dt>目标框架</dt><dd>net11.0</dd></div>
-          <div><dt>单元测试</dt><dd>1083</dd></div>
+          <div><dt>单元测试</dt><dd>1077</dd></div>
           <div><dt>集成测试</dt><dd>77</dd></div>
           <div><dt>构建警告</dt><dd>0</dd></div>
         </dl>
@@ -157,7 +157,7 @@ Console.WriteLine(result.Exists ? result.Content : <span class="tok-str">"(not s
         <article class="card">
           <p class="card-num">06</p>
           <h3>Aspire 里起一个 Nacos</h3>
-          <p>AppHost 里 <code>AddNacos("nacos")</code> 拉容器，宿主端口交给 Aspire 分配；客户端用 <code>AddNacosClient()</code> 读取注入的地址与 gRPC 端口，本地开发不必先手动装一个服务端。</p>
+          <p>独立仓库 <a href="https://github.com/lolitacoding/aspire">lolitacoding/aspire</a> 提供 AppHost 与客户端两个包：<code>AddNacos("nacos")</code> 拉容器，宿主端口交给 Aspire 分配；<code>AddNacosClient()</code> 读取注入的地址与 gRPC 端口，本地开发不必先手动装一个服务端。</p>
         </article>
       </div>
 
@@ -334,9 +334,10 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
     <div class="wrap">
       <header class="section-head">
         <p class="kicker">04 — 包</p>
-        <h2>七个包，按需取用</h2>
+        <h2>五个包，按需取用</h2>
         <p class="section-lede">
-          核心包不依赖任何 DI 容器；扩展包各自只做一件事，Aspire 的两个包把服务端和客户端连起来。
+          核心包不依赖任何 DI 容器；扩展包各自只做一件事。Aspire 的编排与客户端包已拆分到
+          <a href="https://github.com/lolitacoding/aspire">独立仓库</a>。
         </p>
       </header>
 
@@ -367,14 +368,6 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
             <tr>
               <th scope="row"><code>Lolitacoding.Nacos.AspNetCore</code></th>
               <td>ASP.NET Core 应用启动时注册实例、停止时注销。</td>
-            </tr>
-            <tr>
-              <th scope="row"><code>Lolitacoding.Aspire.<wbr>Hosting.Nacos</code></th>
-              <td>AppHost 里编排一个 Nacos 服务端容器，宿主端口由 Aspire 分配。</td>
-            </tr>
-            <tr>
-              <th scope="row"><code>Lolitacoding.Aspire.Nacos</code></th>
-              <td>客户端侧 <code>AddNacosClient(...)</code>，读取注入的连接串与 <code>NACOS_PORT</code> / <code>NACOS_GRPCPORT</code>。</td>
             </tr>
           </tbody>
         </table>
@@ -436,7 +429,7 @@ builder.AddNacosConfiguration(options =&gt;
         <ul class="doc-list">
           <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/quickstart.md">快速开始<span>从配置中心到分布式锁，十一节</span></a></li>
           <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/configuration.md">配置参考<span>每一个选项与默认值</span></a></li>
-          <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/aspire.md">Aspire 编排<span>AppHost 与客户端两侧</span></a></li>
+          <li><a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">Aspire 编排<span>AppHost 与客户端两侧</span></a></li>
           <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-from-nacos-sdk-csharp.md">从 nacos-sdk-csharp 迁移<span>API 对照表</span></a></li>
           <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/faq.md">FAQ<span>版本、失败与边界情况</span></a></li>
           <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/protocol-notes.md">协议笔记<span>每个字段的上游出处</span></a></li>

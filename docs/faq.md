@@ -477,25 +477,11 @@ it benefits from the same in-memory and on-disk failover.
 
 ## How do I run Nacos with Aspire for local development?
 
-Add `Lolitacoding.Aspire.Hosting.Nacos` to the AppHost and `Lolitacoding.Aspire.Nacos` to each
-service:
-
-```csharp
-// AppHost.
-builder.AddNacos("nacos").WithDataVolume();
-
-// Aspire 17 adds a C# project by path; the generic AddProject<TProject> is obsolete.
-builder.AddDotnetProject("my-api", "../MyApi/MyApi.csproj")
-    .WithReference(nacos)
-    .WaitFor(nacos);
-
-// MyApi.
-builder.AddNacosClient(configure: options => options.Optional = true);
-```
-
-The AppHost runs a standalone `nacos/nacos-server` container, waits for its readiness check, and
-injects `ConnectionStrings__nacos` into the referenced service. See the
-[Aspire orchestration guide](aspire.md) for ports, persistence and authentication.
+The Aspire hosting and client integrations live in the separate
+[`lolitacoding/aspire`](https://github.com/lolitacoding/aspire) repository. Add
+`Lolitacoding.Aspire.Hosting.Nacos` to the AppHost and `Lolitacoding.Aspire.Nacos` to each service,
+then read [the Nacos guide](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md) for
+ports, persistence and authentication.
 
 ## How do I use multiple namespaces?
 

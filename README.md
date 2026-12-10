@@ -27,8 +27,6 @@ service registration & discovery, distributed locking, and the AI registry.
 | `Lolitacoding.Nacos.Extensions.Configuration` | `AddNacosConfiguration(...)` configuration provider with change tokens. |
 | `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | `AddNacosServiceDiscovery()` integration for `Microsoft.Extensions.ServiceDiscovery`. |
 | `Lolitacoding.Nacos.AspNetCore` | Automatic instance registration and deregistration for ASP.NET Core apps. |
-| `Lolitacoding.Aspire.Hosting.Nacos` | Aspire hosting integration: orchestrate a Nacos server container from an AppHost. |
-| `Lolitacoding.Aspire.Nacos` | Aspire client integration: `AddNacosClient(...)` binds the Nacos clients to the injected connection string. |
 
 ## Quick start
 
@@ -207,39 +205,11 @@ through Nacos too; see the [quick start](docs/quickstart.md) and
 
 ### Aspire orchestration
 
-Run a Nacos server for local development from an [Aspire](https://learn.microsoft.com/dotnet/aspire/)
-AppHost:
-
-```csharp
-// Sample.Aspire.AppHost/Program.cs
-using Lolitacoding.Aspire.Hosting.Nacos;
-
-IDistributedApplicationBuilder builder = DistributedApplication.CreateBuilder(args);
-
-IResourceBuilder<NacosResource> nacos = builder.AddNacos("nacos")
-    .WithDataVolume();
-
-// Aspire 17 adds a C# project by path; the generic AddProject<TProject> is obsolete.
-builder.AddDotnetProject("sample-api", "../Sample.AspNetCore/Sample.AspNetCore.csproj")
-    .WithReference(nacos)
-    .WaitFor(nacos);
-
-builder.Build().Run();
-```
-
-The referenced service consumes the injected connection string through the matching client helper:
-
-```csharp
-using Lolitacoding.Aspire.Nacos;
-
-builder.AddNacosClient(configure: options => options.Optional = true);
-```
-
-`AddNacosClient` throws at startup when the connection string is missing, so a misconfigured
-reference fails fast. The host ports are not pinned: Aspire assigns a free port to each endpoint,
-and the client helper derives `NacosOptions.GrpcPortOffset` from the injected `NACOS_PORT` and
-`NACOS_GRPCPORT` values. See the [Aspire guide](docs/aspire.md) for the ports and the options
-`AddNacos` exposes.
+The [Lolitacoding Aspire integrations](https://github.com/lolitacoding/aspire) repository adds an
+[Aspire](https://learn.microsoft.com/dotnet/aspire/) hosting package that runs a Nacos server from an
+AppHost and a client package that binds the Nacos clients to the injected connection string. See
+[docs/nacos.md](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md) for ports,
+persistence, authentication and the sample.
 
 ### Distributed locking
 
@@ -397,7 +367,7 @@ builder.Services.AddOpenTelemetry()
 
 - [Quick start](docs/quickstart.md)
 - [Configuration reference](docs/configuration.md)
-- [Aspire orchestration](docs/aspire.md)
+- [Aspire orchestration](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md)
 - [Migration from `nacos-sdk-csharp`](docs/migration-from-nacos-sdk-csharp.md)
 - [FAQ](docs/faq.md)
 - [Protocol notes](docs/protocol-notes.md) — upstream references for every protocol detail.
