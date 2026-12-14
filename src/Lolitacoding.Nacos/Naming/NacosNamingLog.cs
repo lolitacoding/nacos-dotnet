@@ -285,4 +285,27 @@ internal static partial class NacosNamingLog
         Level = LogLevel.Warning,
         Message = "A Nacos naming redo attempt for {Service} failed and will be retried: {Reason}")]
     public static partial void RedoFailed(ILogger logger, string service, string reason);
+
+    /// <summary>Logs that a query answer described an older state than the one already stored.</summary>
+    /// <param name="logger">The logger.</param>
+    /// <param name="service">The service name.</param>
+    /// <param name="queryTime">The time the queried state was built at.</param>
+    /// <param name="storedTime">The time of the state already stored for failover.</param>
+    [LoggerMessage(
+        EventId = 5026,
+        Level = LogLevel.Debug,
+        Message = "Ignoring the instance list of {Service} from a query: it was built at {QueryTime}, before the stored state at {StoredTime}.")]
+    public static partial void StaleQueryIgnored(
+        ILogger logger, string service, long queryTime, long storedTime);
+
+    /// <summary>Logs that a naming push could not be applied.</summary>
+    /// <param name="logger">The logger.</param>
+    /// <param name="service">The service the push was for.</param>
+    /// <param name="reason">The failure.</param>
+    [LoggerMessage(
+        EventId = 5027,
+        Level = LogLevel.Warning,
+        Message = "Failed to apply a naming change for {Service}: {Reason}")]
+    public static partial void ChangeProcessingFailed(
+        ILogger logger, string service, string reason);
 }

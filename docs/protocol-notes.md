@@ -193,7 +193,11 @@ or the other features sharing the connection. See `NacosGrpcConnection.DispatchS
   its *response* is `ConfigChangeBatchListenResponse`). The hash the client already holds is sent so
   the server can skip notifying about a change the client has already applied, and a change whose
   MD5 matches the last one delivered is suppressed. The response's `changedConfigs` list is what the
-  reconnect replay acts on — see *Reconnection and state replay*.
+  reconnect replay acts on — see *Reconnection and state replay*. Adding the callback, taking the
+  server registration and reading the starting value are serialised per configuration, so a second
+  listener waits for the first attempt instead of joining it half-built. A failed or cancelled
+  starting read removes the callback and unsubscribes when it was the last one; otherwise the client
+  would keep a listener with no server subscription behind it.
 
 ### Conditional reads and the `304` answer
 
@@ -315,6 +319,12 @@ configuration, and the protocol is a small state machine over three request type
   both on `NacosServiceInfo`, together with `allIPs` and `reachProtectionThreshold`, so a caller can
   tell a protected or stale list from a fresh one without keeping a clock of its own. A disk snapshot
   reports zero for the timestamps because it records no server stamp.
+- **A push is applied in server order.** The read loop acknowledges immediately and applies each push
+  on its own task, but state application is serialised per service, and a state whose `lastRefTime`
+  predates the stored one is dropped before the memory cache or the snapshot is touched. Two
+  overlapping pushes therefore leave both failover copies at the newer list rather than at whichever
+  state happened to finish last. A query answer goes through the same gate, so a query that started
+  before a newer push cannot overwrite it either.
 - **An empty push can be refused.** The Java client's `namingPushEmptyProtection` treats a push whose
   hosts are all unhealthy or all weighted to zero as a likely empty answer and keeps the last good
   list. `NacosNamingOptions.PushEmptyProtection` is the same opt-in switch, off by default; when it

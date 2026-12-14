@@ -58,6 +58,12 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     private readonly ConcurrentDictionary<string, ListenerRegistration> _listeners = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Serialises adding and removing a configuration's callbacks and its server-side
+    /// registration, so a caller never observes or rolls back a half-built registration.
+    /// </summary>
+    private readonly NacosKeyedGate _listenerSync = new();
+
+    /// <summary>
     /// Fuzzy watch registrations keyed by pattern, so every subscription to the same pattern shares
     /// one server-side watch and therefore one diff stream.
     /// </summary>
@@ -742,57 +748,159 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     {
         string id = key.ToString();
 
-        ListenerRegistration registration = _listeners.GetOrAdd(
-            id,
-            _ => new ListenerRegistration(key));
+        ListenerRegistration registration;
+        NacosConfigResult current;
 
-        bool isFirst;
-        int listenerCount;
-        lock (registration.Sync)
+        // Adding the callback, taking the server registration and reading the starting value only
+        // makes sense as one unit. A second caller for the same configuration waits here instead
+        // of seeing a registration that is still being built, which is what used to let a failed
+        // first attempt strand a callback with no server subscription behind it.
+        using (NacosKeyedGate.Lease lease = await _listenerSync
+            .AcquireAsync(id, ct)
+            .ConfigureAwait(false))
         {
-            isFirst = registration.Count == 0;
-            registration.Add(onChange);
-            listenerCount = registration.Count;
-        }
+            registration = _listeners.GetOrAdd(id, _ => new ListenerRegistration(key));
 
-        if (isFirst)
-        {
+            bool isFirst;
+            int listenerCount;
+            lock (registration.Sync)
+            {
+                isFirst = registration.Count == 0;
+                registration.Add(onChange);
+                listenerCount = registration.Count;
+            }
+
             try
             {
-                await SendListenRequestAsync([key], listen: true, ct).ConfigureAwait(false);
+                if (isFirst)
+                {
+                    await SendListenRequestAsync([key], listen: true, ct).ConfigureAwait(false);
+                }
+
+                // The current value is read while the gate is still held, so the starting hash and
+                // the callback become visible together and a concurrent removal cannot see a
+                // registration whose initial value was never recorded.
+                current = await GetConfigAsync(key, ct).ConfigureAwait(false);
+
+                lock (registration.Sync)
+                {
+                    registration.LastMd5 = current.Md5;
+                }
             }
             catch
             {
-                // Registration failed, so the entry must not be left behind claiming a
-                // subscription the server never accepted.
-                lock (registration.Sync)
-                {
-                    registration.Remove(onChange);
-                }
-
-                if (registration.Count == 0)
-                {
-                    _listeners.TryRemove(id, out _);
-                }
+                // A failure after the callback was added would leave the client claiming a
+                // listener it can never deliver to, and possibly a server subscription that no
+                // handle owns. Both are undone while the gate still excludes every other caller
+                // for the configuration.
+                await RemoveCallbackAsync(id, registration, onChange, announce: false)
+                    .ConfigureAwait(false);
 
                 throw;
             }
+
+            NacosConfigLog.ListenerAdded(_logger, id, listenerCount);
         }
 
-        NacosConfigLog.ListenerAdded(_logger, id, listenerCount);
+        // The starting value is delivered outside the gate: a callback that registers another
+        // listener for the same configuration must not deadlock against its own registration.
+        try
+        {
+            await InvokeSafelyAsync(registration, new NacosConfigChange(key, current), ct)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            using NacosKeyedGate.Lease lease = await _listenerSync
+                .AcquireAsync(id, CancellationToken.None)
+                .ConfigureAwait(false);
 
-        // The current value is delivered immediately so a subscriber does not have to issue a
-        // separate read to learn where it is starting from.
-        NacosConfigResult current = await GetConfigAsync(key, ct).ConfigureAwait(false);
+            // The registration had been announced, so its removal is announced too.
+            await RemoveCallbackAsync(id, registration, onChange, announce: true)
+                .ConfigureAwait(false);
 
-        // Recording the hash that was just read is what lets the server answer "nothing changed for
-        // you" instead of listing this configuration at the next reconnect, and what keeps a
-        // spurious or repeated notification from being delivered as a change.
-        registration.LastMd5 = current.Md5;
-
-        await InvokeSafelyAsync(registration, new NacosConfigChange(key, current), ct).ConfigureAwait(false);
+            throw;
+        }
 
         return new ListenerHandle(this, id, registration, onChange);
+    }
+
+    /// <summary>
+    /// Removes a callback and, when it was the last one, the server-side registration.
+    /// </summary>
+    /// <param name="id">The configuration identity.</param>
+    /// <param name="registration">The registration the callback belongs to.</param>
+    /// <param name="onChange">The callback to remove.</param>
+    /// <param name="announce">
+    /// Whether the removal should be logged, which is false when the registration that failed
+    /// never reached its added message.
+    /// </param>
+    /// <returns>A task that completes once the callback is gone and the server was told, if due.</returns>
+    /// <remarks>
+    /// The caller must hold the key's gate: removing the dictionary entry and unsubscribing on the
+    /// server only stay consistent with registration while no other caller can interleave.
+    /// </remarks>
+    private async Task RemoveCallbackAsync(
+        string id,
+        ListenerRegistration registration,
+        Func<NacosConfigChange, CancellationToken, Task> onChange,
+        bool announce)
+    {
+        bool isLast;
+        int remaining;
+        lock (registration.Sync)
+        {
+            registration.Remove(onChange);
+            remaining = registration.Count;
+            isLast = remaining == 0;
+        }
+
+        if (!isLast)
+        {
+            if (announce)
+            {
+                NacosConfigLog.ListenerRemoved(_logger, id, remaining);
+            }
+
+            return;
+        }
+
+        if (!_listeners.TryRemove(id, out _))
+        {
+            return;
+        }
+
+        if (announce)
+        {
+            NacosConfigLog.ListenerRemoved(_logger, id, 0);
+        }
+
+        await UnsubscribeQuietlyAsync(registration.Key).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Tells the server a configuration no longer has a listener, when telling it is possible.
+    /// </summary>
+    /// <param name="key">The configuration to unregister.</param>
+    /// <returns>A task that completes once the attempt finished.</returns>
+    private async Task UnsubscribeQuietlyAsync(NacosConfigKey key)
+    {
+        if (_disposed || _connection.State != NacosTransportState.Connected)
+        {
+            // Either the client is gone or the subscription already died with the connection.
+            return;
+        }
+
+        try
+        {
+            await SendListenRequestAsync([key], listen: false, CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+        catch (NacosException)
+        {
+            // The subscription is gone locally, which is what matters; the server cleans up its
+            // registration when the connection closes.
+        }
     }
 
     /// <summary>
@@ -1826,45 +1934,13 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         ListenerRegistration registration,
         Func<NacosConfigChange, CancellationToken, Task> onChange)
     {
-        bool isLast;
-        int remaining;
-        lock (registration.Sync)
-        {
-            registration.Remove(onChange);
-            remaining = registration.Count;
-            isLast = remaining == 0;
-        }
+        // Disposal waits for a concurrent registration of the same configuration to finish, so it
+        // cannot remove a callback that registration is still building around.
+        using NacosKeyedGate.Lease lease = await _listenerSync
+            .AcquireAsync(id, CancellationToken.None)
+            .ConfigureAwait(false);
 
-        if (!isLast)
-        {
-            NacosConfigLog.ListenerRemoved(_logger, id, remaining);
-            return;
-        }
-
-        if (!_listeners.TryRemove(id, out _))
-        {
-            return;
-        }
-
-        NacosConfigLog.ListenerRemoved(_logger, id, 0);
-
-        if (_disposed || _connection.State != NacosTransportState.Connected)
-        {
-            // Nothing to tell the server: either the client is gone, or the subscription already
-            // died with the connection.
-            return;
-        }
-
-        try
-        {
-            await SendListenRequestAsync([registration.Key], listen: false, CancellationToken.None)
-                .ConfigureAwait(false);
-        }
-        catch (NacosException)
-        {
-            // The subscription is gone locally, which is what matters; the server cleans up the
-            // registration when the connection closes.
-        }
+        await RemoveCallbackAsync(id, registration, onChange, announce: true).ConfigureAwait(false);
     }
 
     private async Task UpdateSnapshotAsync(

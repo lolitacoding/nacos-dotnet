@@ -752,6 +752,86 @@ public sealed class NacosNamingClientTests
     }
 
     [Fact]
+    public async Task ServicePush_AnOlderStateDoesNotReplaceTheNewerMemoryOrSnapshot()
+    {
+        // The server pushes changes in order, but the client applies each one on its own task, so
+        // an older push can finish last. It must not become the state memory and disk fall back to.
+        string root = TestPaths.CreateScratchDirectory("naming-stale-push");
+        try
+        {
+            var snapshots = new NacosServiceSnapshotStore(root);
+
+            using (NamingHarness harness = new(snapshots: snapshots))
+            {
+                await harness.ConnectAsync(TestContext.Current.CancellationToken);
+
+                await harness.Client.OnServiceChangedAsync(
+                    Push("sum-new", [8082, 8083], lastRefTime: 200),
+                    TestContext.Current.CancellationToken);
+
+                await harness.Client.OnServiceChangedAsync(
+                    Push("sum-old", [8080, 8081], lastRefTime: 100),
+                    TestContext.Current.CancellationToken);
+
+                harness.Handler = _ => throw new NacosConnectionException("server is down");
+
+                NacosServiceInfo cached = await harness.Client.GetInstancesAsync(
+                    Service, ct: TestContext.Current.CancellationToken);
+
+                cached.FromLocalCache.ShouldBeTrue();
+                cached.LastRefTime.ShouldBe(200);
+                cached.Instances.Select(instance => instance.Port).ShouldBe([8082, 8083]);
+            }
+
+            using NamingHarness restarted = new(
+                handler: _ => throw new NacosConnectionException("server is down"),
+                snapshots: new NacosServiceSnapshotStore(root));
+
+            await restarted.ConnectAsync(TestContext.Current.CancellationToken);
+
+            NacosServiceInfo snapshot = await restarted.Client.GetInstancesAsync(
+                Service, ct: TestContext.Current.CancellationToken);
+
+            snapshot.FromLocalCache.ShouldBeTrue();
+            snapshot.Instances.Select(instance => instance.Port).ShouldBe([8082, 8083]);
+        }
+        finally
+        {
+            TestPaths.TryDelete(root);
+        }
+    }
+
+    [Fact]
+    public async Task GetInstances_AnOlderQueryAnswerDoesNotReplaceANewerPush()
+    {
+        // A query that was issued before a push can answer after it. The caller still sees the
+        // server's answer, but failover must keep the newer state the push recorded.
+        using NamingHarness harness = new(handler: request =>
+            PayloadCodec.ReadTypeName(request) == "ServiceQueryRequest"
+                ? QueryResponse([Host(8080), Host(8081)], lastRefTime: 100)
+                : NamingHarness.Fallback(request));
+
+        await harness.ConnectAsync(TestContext.Current.CancellationToken);
+
+        await harness.Client.OnServiceChangedAsync(
+            Push("sum-new", [8082, 8083], lastRefTime: 200),
+            TestContext.Current.CancellationToken);
+
+        NacosServiceInfo queried = await harness.Client.GetInstancesAsync(
+            Service, ct: TestContext.Current.CancellationToken);
+
+        queried.LastRefTime.ShouldBe(100);
+
+        harness.Handler = _ => throw new NacosConnectionException("server is down");
+
+        NacosServiceInfo cached = await harness.Client.GetInstancesAsync(
+            Service, ct: TestContext.Current.CancellationToken);
+
+        cached.LastRefTime.ShouldBe(200);
+        cached.Instances.Select(instance => instance.Port).ShouldBe([8082, 8083]);
+    }
+
+    [Fact]
     public async Task Subscribe_DeliversTheInitialStateThenLaterPushes()
     {
         using NamingHarness harness = new();
@@ -1369,7 +1449,10 @@ public sealed class NacosNamingClientTests
         });
 
     /// <summary>Builds a successful query response carrying the given hosts.</summary>
-    private static Payload QueryResponse(IReadOnlyList<Instance> hosts) =>
+    /// <param name="hosts">The hosts the server reports.</param>
+    /// <param name="lastRefTime">The time the server built the state at.</param>
+    /// <returns>The encoded response.</returns>
+    private static Payload QueryResponse(IReadOnlyList<Instance> hosts, long lastRefTime = 0) =>
         PayloadCodec.Encode(new QueryServiceResponse
         {
             ServiceInfo = new ServiceInfo
@@ -1377,6 +1460,7 @@ public sealed class NacosNamingClientTests
                 Name = "order-service",
                 GroupName = "DEFAULT_GROUP",
                 Checksum = "sum-1",
+                LastRefTime = lastRefTime,
                 Hosts = [.. hosts],
             },
         });
@@ -1402,18 +1486,26 @@ public sealed class NacosNamingClientTests
     }
 
     /// <summary>Builds a full subscriber push for the default service.</summary>
+    /// <param name="checksum">The checksum of the pushed state.</param>
+    /// <param name="ports">The ports the pushed state reports.</param>
+    /// <param name="lastRefTime">The time the server built the pushed state at.</param>
+    /// <returns>The push the server would send.</returns>
     /// <remarks>
     /// The server only populates the service info, so the push deliberately leaves the request's own
     /// namespace, service and group fields unset; a scripted push that filled them in would hide a
     /// client that reads the identity from the wrong place.
     /// </remarks>
-    private static NotifySubscriberRequest Push(string checksum, IReadOnlyList<int> ports) => new()
+    private static NotifySubscriberRequest Push(
+        string checksum,
+        IReadOnlyList<int> ports,
+        long lastRefTime = 0) => new()
     {
         ServiceInfo = new ServiceInfo
         {
             Name = "order-service",
             GroupName = "DEFAULT_GROUP",
             Checksum = checksum,
+            LastRefTime = lastRefTime,
             Hosts = [.. ports.Select(port => Host(port))],
         },
     };

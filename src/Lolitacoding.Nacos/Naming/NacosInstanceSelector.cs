@@ -16,7 +16,7 @@ namespace Lolitacoding.Nacos.Naming;
 /// <para>
 /// A selector is called on every push, on the client's push path, for every subscription that uses
 /// it. Implementations must therefore be fast, must not block, and must be safe for concurrent
-/// calls: two pushes can be applied at the same time.
+/// calls: pushes for different services can be applied at the same time.
 /// </para>
 /// <para>
 /// <see cref="Select"/> must return instances taken from

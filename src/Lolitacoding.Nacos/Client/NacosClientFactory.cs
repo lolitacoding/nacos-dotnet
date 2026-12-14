@@ -328,9 +328,11 @@ internal sealed class NacosClientFactory : IAsyncDisposable
         switch (request)
         {
             case NotifySubscriberRequest notification:
-                // Unlike a configuration change this push carries the complete instance list, so it
-                // is applied directly and acknowledged.
-                _ = _naming.OnServiceChangedAsync(notification, ct);
+                // Unlike a configuration change this push carries the complete instance list, so
+                // it is applied straight away and acknowledged. The client serialises applications
+                // per service, so the task cannot reorder two pushes for the same service, and the
+                // acknowledgement does not wait for a snapshot write on disk.
+                _ = ApplyServiceChangeAsync(notification, ct);
                 return Task.FromResult<NacosResponse?>(
                     new NotifySubscriberResponse { RequestId = notification.RequestId });
 
@@ -355,6 +357,35 @@ internal sealed class NacosClientFactory : IAsyncDisposable
 
             default:
                 return Task.FromResult<NacosResponse?>(null);
+        }
+    }
+
+    /// <summary>
+    /// Applies a naming push without letting a failure escape an unobserved task.
+    /// </summary>
+    /// <param name="notification">The push, which carries the complete instance list.</param>
+    /// <param name="ct">A token that cancels the work.</param>
+    /// <returns>A task that completes once the push was applied or the failure was logged.</returns>
+    private async Task ApplyServiceChangeAsync(
+        NotifySubscriberRequest notification,
+        CancellationToken ct)
+    {
+        try
+        {
+            await _naming.OnServiceChangedAsync(notification, ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            // Shutdown; nothing to report.
+        }
+        catch (Exception ex)
+        {
+            // A timer-like path with no caller would otherwise surface this as an unobserved task
+            // failure; the next push carries the complete list, so a failed one is recoverable.
+            NacosNamingLog.ChangeProcessingFailed(
+                _logger,
+                notification.ServiceName ?? notification.ServiceInfo?.Name ?? "<unknown>",
+                ex.Message);
         }
     }
 

@@ -893,6 +893,135 @@ public sealed class NacosConfigClientTests
     }
 
     [Fact]
+    public async Task AddListener_RollsBackWhenTheInitialReadFails()
+    {
+        // The server registration is taken before the starting value is read, so a failed read
+        // must remove the callback and tell the server, or the client keeps a listener it can never
+        // deliver to and a later registration wrongly assumes the subscription exists.
+        bool reading = true;
+        var initialCalls = 0;
+
+        using Harness harness = CreateHarness(request =>
+        {
+            if (PayloadCodec.ReadTypeName(request) == "ConfigBatchListenRequest")
+            {
+                return PayloadCodec.Encode(new ConfigChangeBatchListenResponse());
+            }
+
+            return reading
+                ? throw new NacosServerException("the initial read failed")
+                : QueryResponse("v1", "text");
+        });
+
+        await harness.ConnectAsync(TestContext.Current.CancellationToken);
+
+        await Should.ThrowAsync<NacosServerException>(
+            () => harness.Client.AddListenerAsync(
+                Key,
+                (_, _) =>
+                {
+                    Interlocked.Increment(ref initialCalls);
+                    return Task.CompletedTask;
+                },
+                TestContext.Current.CancellationToken));
+
+        initialCalls.ShouldBe(0);
+
+        IReadOnlyList<ConfigBatchListenRequest> listens = harness.ListenRequests();
+        listens.Select(listen => listen.Listen).ShouldBe([true, false]);
+
+        reading = false;
+
+        await using IAsyncDisposable handle = await harness.Client.AddListenerAsync(
+            Key, (_, _) => Task.CompletedTask, TestContext.Current.CancellationToken);
+
+        // The retry takes a fresh server registration rather than trusting the one the failed
+        // attempt left behind.
+        harness.ListenRequests().Select(listen => listen.Listen).ShouldBe([true, false, true]);
+    }
+
+    [Fact]
+    public async Task AddListener_RollsBackWhenTheInitialReadIsCancelled()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        using Harness harness = CreateHarness(ListenThenQuery("v1"));
+        harness.Client.AddConfigFilter(new DelegateFilter("block", 0, async (_, ct) =>
+        {
+            entered.TrySetResult();
+            await Task.Delay(Timeout.Infinite, ct);
+        }));
+
+        await harness.ConnectAsync(TestContext.Current.CancellationToken);
+
+        using var cts = new CancellationTokenSource();
+
+        Task<IAsyncDisposable> registration = harness.Client.AddListenerAsync(
+            Key, (_, _) => Task.CompletedTask, cts.Token);
+
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        await cts.CancelAsync();
+
+        await Should.ThrowAsync<OperationCanceledException>(() => registration);
+
+        harness.ListenRequests().Select(listen => listen.Listen).ShouldBe([true, false]);
+    }
+
+    [Fact]
+    public async Task AddListener_ConcurrentRegistrationRetriesWhenTheFirstServerRegistrationFails()
+    {
+        // A second caller must not join a registration whose server subscription is still being
+        // attempted: if that attempt fails, the second caller would return a handle believing it
+        // was subscribed while the server had never accepted the registration.
+        using var release = new ManualResetEventSlim(false);
+        var firstListenStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int listenAttempts = 0;
+
+        using Harness harness = CreateHarness(request =>
+        {
+            if (PayloadCodec.ReadTypeName(request) == "ConfigBatchListenRequest")
+            {
+                ConfigBatchListenRequest listen = PayloadCodec.Decode<ConfigBatchListenRequest>(request)!;
+
+                if (listen.Listen && Interlocked.Increment(ref listenAttempts) == 1)
+                {
+                    firstListenStarted.TrySetResult();
+                    release.Wait(TimeSpan.FromSeconds(10));
+                    throw new NacosServerException("the registration failed");
+                }
+
+                return PayloadCodec.Encode(new ConfigChangeBatchListenResponse());
+            }
+
+            return QueryResponse("v1", "text");
+        });
+
+        await harness.ConnectAsync(TestContext.Current.CancellationToken);
+
+        Task<IAsyncDisposable> first = harness.Client.AddListenerAsync(
+            Key, (_, _) => Task.CompletedTask, TestContext.Current.CancellationToken);
+
+        await firstListenStarted.Task.WaitAsync(
+            TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+
+        Task<IAsyncDisposable> second = harness.Client.AddListenerAsync(
+            Key, (_, _) => Task.CompletedTask, TestContext.Current.CancellationToken);
+
+        // Give the second caller time to reach the gate before the first attempt fails. Without
+        // the gate it would already have joined the half-built registration.
+        await Task.Delay(TimeSpan.FromMilliseconds(100), TestContext.Current.CancellationToken);
+        release.Set();
+
+        await Should.ThrowAsync<NacosServerException>(() => first);
+
+        await using IAsyncDisposable handle = await second;
+
+        harness.ListenRequests()
+            .Count(listen => listen.Listen)
+            .ShouldBe(2, "the second caller must send its own registration");
+    }
+
+    [Fact]
     public async Task Listener_LogsItsRegistrationTheNotificationAndTheDelivery()
     {
         var log = new RecordingLoggerFactory();
@@ -1573,6 +1702,14 @@ public sealed class NacosConfigClientTests
 
             return Task.CompletedTask;
         }
+
+        /// <summary>Gets every batch listen request the client sent, in order.</summary>
+        /// <returns>The decoded requests.</returns>
+        public IReadOnlyList<ConfigBatchListenRequest> ListenRequests() =>
+            [.. _channels
+                .SelectMany(channel => channel.UnaryRequests)
+                .Where(payload => PayloadCodec.ReadTypeName(payload) == "ConfigBatchListenRequest")
+                .Select(payload => PayloadCodec.Decode<ConfigBatchListenRequest>(payload)!)];
 
         public void Dispose()
         {

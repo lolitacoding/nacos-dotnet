@@ -72,6 +72,12 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     private readonly SemaphoreSlim _serviceWatchSync = new(1, 1);
 
     /// <summary>
+    /// Serialises applying server state per service, so two states cannot be written to memory and
+    /// disk in the opposite order to the one the server produced them in.
+    /// </summary>
+    private readonly NacosKeyedGate _serviceStateSync = new();
+
+    /// <summary>
     /// Re-sends every watch periodically, or <see langword="null"/> until the first watch is opened.
     /// </summary>
     private ITimer? _serviceWatchResyncTimer;
@@ -726,9 +732,28 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             return;
         }
 
+        string id = key.ToString();
+
+        // Pushes are applied on the task of the notification that carried them, so two pushes can
+        // run at once and finish in either order. One gate per service makes the writes happen in
+        // the order the pushes entered the client, and the version check under the same gate makes
+        // that order the server's: a state older than the one already stored is dropped before it
+        // can replace the in-memory list or overwrite the snapshot the newer state wrote.
+        using NacosKeyedGate.Lease lease = await _serviceStateSync
+            .AcquireAsync(id, ct)
+            .ConfigureAwait(false);
+
+        if (_cache.TryGetValue(id, out NacosServiceInfo? cached)
+            && info.LastRefTime < cached.LastRefTime)
+        {
+            NacosNamingLog.StaleChangeIgnored(
+                _logger, id, info.LastRefTime, cached.LastRefTime);
+            return;
+        }
+
         // The cache is refreshed on every push, so a later outage has the freshest possible list
         // even if no query was ever issued.
-        _cache[key.ToString()] = info;
+        _cache[id] = info;
 
         // Persisting on the push keeps the on-disk snapshot current without waiting for a read,
         // so a restart after a push still fails over to the pushed state.
@@ -745,11 +770,12 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
 
             if (pushed.LastRefTime < subscription.LastRefTime)
             {
-                // Pushes arrive in order on one stream, but each one is applied on its own task, so
-                // an older state can finish after a newer one. Applying it would roll the consumer
-                // back to an instance list the server has already replaced.
+                // The cache may already be at a newer version than this subscription was given
+                // when it attached, so the per-subscription check stays in addition to the one
+                // above. Applying this state would roll the consumer back to an instance list the
+                // server has already replaced.
                 NacosNamingLog.StaleChangeIgnored(
-                    _logger, key.ToString(), pushed.LastRefTime, subscription.LastRefTime);
+                    _logger, id, pushed.LastRefTime, subscription.LastRefTime);
 
                 continue;
             }
@@ -895,12 +921,45 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         NacosServiceInfo info = Materialize(service, response.ServiceInfo, fromLocalCache: false);
 
         // The answer is retained so a later outage can be served from the last known state, both
-        // in memory for this process and on disk for the next one.
-        _cache[service.ToString()] = info;
-
-        await UpdateSnapshotAsync(service, info, ct).ConfigureAwait(false);
+        // in memory for this process and on disk for the next one. The store is shared with the
+        // push path, so a query that started before a newer push cannot finish later and roll
+        // either copy back.
+        await StoreQueriedStateAsync(service, info, ct).ConfigureAwait(false);
 
         return info;
+    }
+
+    /// <summary>
+    /// Records the state a query returned, unless a newer state is already stored.
+    /// </summary>
+    /// <param name="service">The resolved service key.</param>
+    /// <param name="info">The state to record.</param>
+    /// <param name="ct">A token that cancels the write.</param>
+    /// <returns>A task that completes once the state was recorded or dropped as stale.</returns>
+    private async Task StoreQueriedStateAsync(
+        NacosServiceKey service,
+        NacosServiceInfo info,
+        CancellationToken ct)
+    {
+        string id = service.ToString();
+
+        using NacosKeyedGate.Lease lease = await _serviceStateSync
+            .AcquireAsync(id, ct)
+            .ConfigureAwait(false);
+
+        if (_cache.TryGetValue(id, out NacosServiceInfo? cached)
+            && info.LastRefTime < cached.LastRefTime)
+        {
+            // The caller still sees the list the server answered with, but the failover copies
+            // keep the newer state the push path already recorded.
+            NacosNamingLog.StaleQueryIgnored(
+                _logger, id, info.LastRefTime, cached.LastRefTime);
+            return;
+        }
+
+        _cache[id] = info;
+
+        await UpdateSnapshotAsync(service, info, ct).ConfigureAwait(false);
     }
 
     /// <summary>
