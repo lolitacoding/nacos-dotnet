@@ -22,11 +22,11 @@ service registration & discovery, distributed locking, and the AI registry.
 
 | Project | Purpose |
 | --- | --- |
-| `Lolitacoding.Nacos` | Core: protocol, transport, Config, Naming, Lock and AI clients. |
-| `Lolitacoding.Nacos.Extensions.DependencyInjection` | `AddNacos(...)`, options binding and validation, lifetime management. |
-| `Lolitacoding.Nacos.Extensions.Configuration` | `AddNacosConfiguration(...)` configuration provider with change tokens. |
-| `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | `AddNacosServiceDiscovery()` integration for `Microsoft.Extensions.ServiceDiscovery`. |
-| `Lolitacoding.Nacos.AspNetCore` | Automatic instance registration and deregistration for ASP.NET Core apps. |
+| [`Lolitacoding.Nacos`](src/Lolitacoding.Nacos/README.md) | Core: protocol, transport, Config, Naming, Lock and AI clients. |
+| [`Lolitacoding.Nacos.Extensions.DependencyInjection`](src/Lolitacoding.Nacos.Extensions.DependencyInjection/README.md) | `AddNacos(...)`, options binding and validation, lifetime management. |
+| [`Lolitacoding.Nacos.Extensions.Configuration`](src/Lolitacoding.Nacos.Extensions.Configuration/README.md) | `AddNacosConfiguration(...)` configuration provider with change tokens. |
+| [`Lolitacoding.Nacos.Extensions.ServiceDiscovery`](src/Lolitacoding.Nacos.Extensions.ServiceDiscovery/README.md) | `AddNacosServiceDiscovery()` integration for `Microsoft.Extensions.ServiceDiscovery`. |
+| [`Lolitacoding.Nacos.AspNetCore`](src/Lolitacoding.Nacos.AspNetCore/README.md) | Automatic instance registration and deregistration for ASP.NET Core apps. |
 
 ## Quick start
 
