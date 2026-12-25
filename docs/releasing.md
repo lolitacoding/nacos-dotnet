@@ -28,7 +28,7 @@ All gates, then the push:
 | --- | --- |
 | Build and unit tests | Release build with warnings as errors, the full unit suite |
 | Native AOT publish | the sample still publishes under `win-x64` with every `IL2xxx`/`IL3xxx` warning an error |
-| Integration tests (three jobs) | the base suite on 3.0.2, 3.2.4 and 3.3.0, the AI registry on 3.2.4, the agent registry and lock service on 3.3.0 |
+| Integration tests (five jobs) | the base suite on 3.0.2, 3.2.4 and 3.3.0, the AI registry on 3.2.4, the agent registry and lock service on 3.3.0 |
 | Pack and validate | exactly five `.nupkg` and five `.snupkg`, each with its `lib/net11.0` assembly, README and nuspec |
 | Publish | downloads that artifact, signs in through nuget.org with the GitHub OIDC token and pushes it; it never re-packs |
 
@@ -78,13 +78,13 @@ the key itself:
 Rotate the key before it expires. This is otherwise the same path: the tag, the gates and
 `--skip-duplicate` are unchanged.
 
-## First release checklist
+## Release checklist
 
-1. `dotnet build Lolitacoding.Nacos.slnx -c Release` is clean and the unit tests pass.
-2. The commit the tag points at is the one that was verified; nothing that belongs in the release is
-   left uncommitted.
-3. `git tag v0.1.0-preview.2 && git push origin v0.1.0-preview.2`.
-4. Every job except Publish is green and the artifact contains `0.1.0-preview.2` for all five ids.
-5. Add the nuget.org trusted publishing policy and the `NUGET_USER` secret, set
-   `NUGET_PUBLISH_ENABLED`, then re-run the workflow.
-6. Check the five package pages on nuget.org, then create the GitHub release from the tag.
+1. Build the solution in Release, run the unit tests and verify CI on the exact commit to tag.
+2. For a stable release, review the public API and promote the approved declarations from
+   `PublicAPI.Unshipped.txt` to `PublicAPI.Shipped.txt` in each package before tagging.
+3. Tag the verified commit and push that tag, for example `git tag v0.1.0 <commit>` followed by
+   `git push origin v0.1.0`.
+4. Check the tag workflow, including Publish, and the version of all five packages.
+5. Verify the five package pages on nuget.org and restore their exact versions in a clean consumer
+   project using only nuget.org. Create the GitHub release from the tag.

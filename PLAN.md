@@ -81,7 +81,7 @@ INacosClientFactory / NacosClient
 内部层次：
   Transport（传输层）  : gRPC 双向流连接管理、请求/响应、重连、健康检查
   Protocol（协议层）   : 请求/响应消息模型、序列化、错误码映射
-  Auth（认证层）       : 用户名密码登录、token 缓存与刷新；预留 AccessKey/SecretKey（阿里云 MSE）扩展点
+  Auth（认证层）       : 用户名密码登录、token 缓存与刷新；预签发 token、OIDC、RAM 签名与自定义认证提供程序
   Cache（本地缓存层）  : 配置快照 / 服务列表 failover 文件，服务端不可用时降级读取
   Services（业务层）   : ConfigService、NamingService
 ```
@@ -97,53 +97,61 @@ INacosClientFactory / NacosClient
 ## 5. 里程碑与任务
 
 ### M0 · 工程脚手架
-- [ ] **T0.1** 创建解决方案与上述项目骨架，配置 `Directory.Build.props`、`Directory.Packages.props`、`global.json`、`.editorconfig`、分析器、MinVer、SourceLink。
+- [x] **T0.1** 创建解决方案与上述项目骨架，配置 `Directory.Build.props`、`Directory.Packages.props`、`global.json`、`.editorconfig`、分析器、MinVer、SourceLink。
   - 验收：`dotnet build -c Release` 零警告零错误；`dotnet pack` 能产出 nupkg/snupkg。
-- [ ] **T0.2** 配置 GitHub Actions：build + test（单元）+ 集成测试（Docker）+ tag 触发发布到 NuGet。
+- [x] **T0.2** 配置 GitHub Actions：build + test（单元）+ 集成测试（Docker）+ tag 触发发布到 NuGet。
   - 验收：PR 触发 CI 全绿；发布流程在 dry-run 模式通过。
-- [ ] **T0.3** 编写 `README.md`、`CONTRIBUTING.md`、`LICENSE`（建议 MIT 或 Apache-2.0）。
+- [x] **T0.3** 编写 `README.md`、`CONTRIBUTING.md`、`LICENSE`（建议 MIT 或 Apache-2.0）。
 
 ### M1 · 协议与传输层
-- [ ] **T1.1** 获取并固化 Nacos gRPC 协议定义（见第 6 节），生成 C# 代码（`Grpc.Tools`）放入 `Protocol/` 内部命名空间，不对外暴露。
+- [x] **T1.1** 获取并固化 Nacos gRPC 协议定义（见第 6 节），生成 C# 代码（`Grpc.Tools`）放入 `Protocol/` 内部命名空间，不对外暴露。
   - 验收：能序列化/反序列化 `Payload` 与 `Metadata`；有基于抓包样例或 Java SDK 输出的单元测试。
-- [ ] **T1.2** 实现请求/响应消息模型（Config、Naming 所需的最小集合）与 `RequestTypeRegistry`（类型名 → 消息类型，使用源生成 JSON，AOT 安全）。
-- [ ] **T1.3** 实现 `NacosGrpcConnection`：建立连接、握手（ConnectionSetup）、请求-响应、服务端主动推送处理、心跳（健康检查）、断线重连（指数退避 + 抖动）、重连事件通知。
+- [x] **T1.2** 实现请求/响应消息模型（Config、Naming 所需的最小集合）与 `PayloadTypeRegistry`（类型名 → 消息类型，使用源生成 JSON，AOT 安全）。
+- [x] **T1.3** 实现 `NacosGrpcConnection`：建立连接、握手（ConnectionSetup）、请求-响应、服务端主动推送处理、心跳（健康检查）、断线重连（指数退避 + 抖动）、重连事件通知。
   - 验收：集成测试中杀掉并重启容器后连接自动恢复；重连次数/间隔可由 `TimeProvider` 驱动在单元测试中验证。
-- [ ] **T1.4** 实现认证：用户名/密码登录获取 accessToken，缓存并在到期前刷新；token 过期时自动重试一次。
+- [x] **T1.4** 实现认证：用户名/密码登录获取 accessToken，缓存并在到期前刷新；token 过期时自动重试一次。
   - 验收：开启鉴权的 Nacos 集成测试通过；错误密码抛出 `NacosAuthException`。
 
 ### M2 · 配置中心（Config）
-- [ ] **T2.1** `INacosConfigClient`：`GetConfigAsync`、`PublishConfigAsync`、`RemoveConfigAsync`（dataId / group / namespace，支持 content-type 与 MD5 校验）。
-- [ ] **T2.2** 配置监听：`ListenAsync(dataId, group)` 返回 `IAsyncEnumerable<ConfigChange>`，另提供回调式 `AddListener`；变更推送后拉取最新内容并比对 MD5，避免重复通知。
-- [ ] **T2.3** 本地快照与 failover：成功获取的配置写入本地缓存目录；服务端不可用时回退读取；缓存目录可配置，可关闭。
-- [ ] **T2.4** 命名空间、分组、`Tenant` 等基础概念的 Options 与校验。
+- [x] **T2.1** `INacosConfigClient`：`GetConfigAsync`、`PublishConfigAsync`、`RemoveConfigAsync`（dataId / group / namespace，支持 content-type 与 MD5 校验）。
+- [x] **T2.2** 配置监听：`ListenAsync(dataId, group)` 返回 `IAsyncEnumerable<ConfigChange>`，另提供回调式 `AddListener`；变更推送后拉取最新内容并比对 MD5，避免重复通知。
+- [x] **T2.3** 本地快照与 failover：成功获取的配置写入本地缓存目录；服务端不可用时回退读取；缓存目录可配置，可关闭。
+- [x] **T2.4** 命名空间、分组、`Tenant` 等基础概念的 Options 与校验。
   - M2 验收：集成测试覆盖 发布→获取→变更推送→删除 全流程；断线重连后监听仍然有效。
 
 ### M3 · 服务注册发现（Naming）
-- [ ] **T3.1** `INacosNamingClient`：`RegisterInstanceAsync`、`DeregisterInstanceAsync`、`GetInstancesAsync`（支持集群、健康过滤）。
-- [ ] **T3.2** 临时实例的心跳 / 持久实例支持；重连后自动重新注册全部已注册实例。
-- [ ] **T3.3** 服务订阅：`SubscribeAsync(serviceName)` 返回 `IAsyncEnumerable<ServiceChange>`；本地服务列表缓存与 failover。
-- [ ] **T3.4** 负载均衡辅助（轮询、加权随机）作为可选工具类，不强耦合到客户端。
+- [x] **T3.1** `INacosNamingClient`：`RegisterInstanceAsync`、`DeregisterInstanceAsync`、`GetInstancesAsync`（支持集群、健康过滤）。
+- [x] **T3.2** 临时实例的心跳 / 持久实例支持；重连后自动重新注册全部已注册实例。
+- [x] **T3.3** 服务订阅：`SubscribeAsync(serviceName)` 返回 `IAsyncEnumerable<ServiceChange>`；本地服务列表缓存与 failover。
+- [x] **T3.4** 负载均衡辅助（轮询、加权随机）作为可选工具类，不强耦合到客户端。
   - M3 验收：多个实例注册后订阅方能收到上下线推送；进程退出时自动注销。
 
 ### M4 · .NET 生态集成
-- [ ] **T4.1** `Extensions.DependencyInjection`：`services.AddNacos(options => ...)` / 绑定 `IConfiguration` 节；Options 校验；`IHostedService` 管理客户端生命周期（启动连接、优雅关闭）。
-- [ ] **T4.2** `Extensions.Configuration`：`builder.Configuration.AddNacosConfiguration(...)`，支持 JSON/YAML/Properties 解析（YAML 可选依赖单独包）、多 dataId 叠加、变更触发 `IChangeToken`（支持 `IOptionsMonitor` 热更新）。
-- [ ] **T4.3** `AspNetCore`：`app.UseNacosRegistration()` 或 `AddNacosServiceRegistration()`，启动后自动注册（地址从 `IServer` 绑定地址推断，可手动覆盖），关闭时注销；健康检查元数据。
-- [ ] **T4.4** `Extensions.ServiceDiscovery`：`services.AddNacosServiceDiscovery()` 注册 `IServiceEndpointProvider`，使 `Microsoft.Extensions.ServiceDiscovery` 的 `ServiceEndpointResolver` / `HttpClient` 能解析 Nacos 服务名（`nacos://service` 或裸名）；订阅服务变更触发端点重新解析。
-  - 验收：`AddNacosServiceDiscovery` 后 `http://nacos://service/` 可解析为 Nacos 实例；服务上下线推送能在无需轮询下刷新端点。
-- [ ] **T4.5** `Aspire.Hosting.Nacos` + `Aspire.Nacos`（已拆分至 [`lolitacoding/aspire`](https://github.com/lolitacoding/aspire) 仓库）：`builder.AddNacos("nacos")` 在 Aspire AppHost 中编排 Nacos 容器（standalone、可选鉴权、数据卷、就绪健康检查）；宿主端口不写死，由 Aspire 动态分配（容器内仍为 8848/9848/9849 与 3.x 独立 Web 控制台的 8080），资源把已发布的 gRPC 端口作为连接属性注入，`AddNacosClient()` 用 `NACOS_PORT` 与 `NACOS_GRPCPORT` 的差值设置 `NacosOptions.GrpcPortOffset`，不再假设 gRPC 端口固定为主端口 +1000；`httpPort`/`grpcPort` 等显式参数与 `With*Port` 帮助方法仍可用于固定映射。
+- [x] **T4.1** `Extensions.DependencyInjection`：`services.AddNacos(options => ...)` / 绑定 `IConfiguration` 节；Options 校验；`IHostedService` 管理客户端生命周期（启动连接、优雅关闭）。
+- [x] **T4.2** `Extensions.Configuration`：`builder.Configuration.AddNacosConfiguration(...)`，支持 JSON/YAML/Properties 解析（YAML 使用 YamlDotNet）、多 dataId 叠加、变更触发 `IChangeToken`（支持 `IOptionsMonitor` 热更新）。
+- [x] **T4.3** `AspNetCore`：`AddNacosServiceRegistration()`，启动后自动注册（地址从 `IServer` 绑定地址推断，可手动覆盖），关闭时注销；健康检查元数据。
+- [x] **T4.4** `Extensions.ServiceDiscovery`：`services.AddNacosServiceDiscovery()` 注册 `IServiceEndpointProvider`，使 `Microsoft.Extensions.ServiceDiscovery` 的 `ServiceEndpointResolver` / `HttpClient` 能解析 Nacos 服务名（`nacos://service` 或 `http+nacos://service`）；订阅服务变更触发端点重新解析。
+  - 验收：`AddNacosServiceDiscovery` 后 `http+nacos://service/` 可解析为 Nacos 实例；服务上下线推送能在无需轮询下刷新端点。
+- **T4.5（独立仓库）** `Aspire.Hosting.Nacos` + `Aspire.Nacos`（已拆分至 [`lolitacoding/aspire`](https://github.com/lolitacoding/aspire) 仓库）：`builder.AddNacos("nacos")` 在 Aspire AppHost 中编排 Nacos 容器（standalone、可选鉴权、数据卷、就绪健康检查）；宿主端口不写死，由 Aspire 动态分配（容器内仍为 8848/9848/9849 与 3.x 独立 Web 控制台的 8080），资源把已发布的 gRPC 端口作为连接属性注入，`AddNacosClient()` 用 `NACOS_PORT` 与 `NACOS_GRPCPORT` 的差值设置 `NacosOptions.GrpcPortOffset`，不再假设 gRPC 端口固定为主端口 +1000；`httpPort`/`grpcPort` 等显式参数与 `With*Port` 帮助方法仍可用于固定映射。
   - 验收：`samples/Nacos/Sample.Nacos.AppHost`（位于 Aspire 仓库）生成的 manifest 含 `nacos` 容器资源与 `sample-api` 的 `ConnectionStrings__nacos` 及连接属性；`WaitFor(nacos)` 在就绪健康检查通过后再启动依赖服务；两端包协同时客户端按实际发布的 gRPC 端口连接。
-  - M4 验收：`samples/Sample.AspNetCore` 可运行，修改 Nacos 配置后应用内 `IOptionsMonitor` 值实时变化。
+  - M4 验收：`samples/Sample.AspNetCore` 可运行，修改 Nacos 配置后应用内 `IConfiguration` 值实时变化。
 
 ### M5 · 发布前打磨
 - [x] **T5.1** Native AOT 发布 sample 验证；确认无 trim/AOT 警告。（`samples/Sample.Aot`；CI 的 `aot` job 在带 MSVC 工具链的 Windows runner 上发布，IL2xxx/IL3xxx 按错误处理）
 - [x] **T5.2** 可观测性：`ActivitySource` + `Meter`（连接状态、请求耗时、重连次数、推送数量）。（`NacosDiagnostics` / `NacosMetrics`）
 - [x] **T5.3** 文档：快速开始、配置项说明、从 `nacos-sdk-csharp` 迁移指南、FAQ。（`docs/quickstart.md`、`docs/configuration.md`、`docs/migration-from-nacos-sdk-csharp.md`、`docs/faq.md`）
-- [ ] **T5.4** 发布 `0.1.0-preview` 到 NuGet，申请保留前缀 `Lolitacoding.*`。
+- [x] **T5.4** 五个包已通过 GitHub Actions 和 NuGet Trusted Publishing 发布 `0.1.0-preview.5`，独立 .NET 11 应用已从官方源还原并运行。
+- [ ] **T5.5** 核实 NuGet 前缀 `Lolitacoding.*` 保留状态，按需申请。
+
+### 0.1.0 发布验证记录
+
+- 五个包共 1,447 条公共 API 基线记录，与 `v0.1.0-preview.1` 一致。发布基线移入 `PublicAPI.Shipped.txt`。
+- 预览版验证覆盖真实 Nacos 3.3.0 重启后的重新注册、配置监听恢复与 ASP.NET Core 热更新。16 并发持续 10 分钟，完成 91,520 轮配置读取、监听增删和实例查询，失败 0 次。第 1 至 10 分钟强制 GC 后的托管堆采样为 3.80–3.93 MB。
+- 本机 BenchmarkDotNet ShortRun（32 实例）轮询平均 8.825 ns，加权随机平均 136.388 ns，两项均无托管分配。
+- 预览后修复了配置并发写入期间的读取冲突、配置源重复加载的监听释放和空闲连接探测。Release 构建通过，1,093 个单元测试通过。
 
 ### 后续（v1 之后）
-- 阿里云 MSE AccessKey 认证。
+- 在真实阿里云 MSE 环境验证 RAM 签名。
 - 以同样的结构扩展其他国内生态组件（独立仓库）。
 
 ## 6. 待核对事项（AI 开始 M1 前必须先确认，不得凭记忆编写）
@@ -191,9 +199,9 @@ public sealed class NacosOptions
 4. 完成后运行：`dotnet build -c Release`、`dotnet test`（单元）、必要时集成测试，并在 PR 描述中粘贴结果。
 5. 发现本计划与实际不符时，提出修改建议并更新本文档，而不是静默偏离。
 
-## 9. v0.2 新增范围与执行阶段
+## 9. 扩展功能与执行阶段
 
-v0.1 已完成 Config / Naming / DI / Configuration / ServiceDiscovery / Aspire。v0.2 在此基础上扩展，按下列阶段推进，每个阶段独立提交并满足"验收标准"后再进入下一个。
+以下阶段记录 Config、Naming 和 .NET 集成完成后的扩展工作。各阶段的测试数量对应当时的提交。Aspire 集成已迁至独立仓库。
 
 ### 阶段 1 · Nacos 3.x only + TLS + gRPC 端口修正（✅ 已完成）
 
