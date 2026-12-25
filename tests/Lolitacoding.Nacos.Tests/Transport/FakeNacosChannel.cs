@@ -38,8 +38,16 @@ internal sealed class FakeNacosChannel : INacosChannel
     /// <summary>Gets a value indicating whether this channel was disposed.</summary>
     public bool Disposed { get; private set; }
 
+    /// <summary>Overrides the normal successful reply to an idle connection probe.</summary>
+    public Func<CancellationToken, Task<Payload>>? HealthCheck { get; init; }
+
     public Task<Payload> UnaryAsync(Payload request, CancellationToken ct)
     {
+        if (PayloadCodec.ReadTypeName(request) == "HealthCheckRequest")
+        {
+            return HealthCheck?.Invoke(ct) ?? Task.FromResult(PayloadCodec.Encode(new HealthCheckResponse()));
+        }
+
         UnaryRequests.Add(request);
         return Task.FromResult(_unaryHandler(request));
     }

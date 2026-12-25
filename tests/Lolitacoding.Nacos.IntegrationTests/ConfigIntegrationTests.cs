@@ -1,6 +1,8 @@
 using System.Text.Json;
 using Lolitacoding.Nacos.Client;
 using Lolitacoding.Nacos.Config;
+using Lolitacoding.Nacos.Extensions.Configuration;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -50,6 +52,41 @@ public sealed class ConfigIntegrationTests
             TestContext.Current.CancellationToken);
 
         removed.Exists.ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task ConfigurationReload_ReplacesTheOldListenerAndContinuesReceivingChanges()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using NacosContainer container = await NacosContainer.StartAsync(NacosIntegrationImages.V3Image);
+        await using NacosClientFactory client = CreateClient(container);
+        await client.ConnectAsync(ct);
+        var key = new NacosConfigKey(NacosHttp.UniqueId("config-provider-it") + ".json", "DEFAULT_GROUP");
+        await client.Config.PublishConfigAsync(key, "{\"version\":1}", "json", ct: ct);
+        await NacosEventually.BecomesAsync(() => client.Config.GetConfigAsync(key, ct), result => result.Exists, ct);
+
+        using var log = new CapturingLoggerFactory();
+        IConfigurationRoot root = new ConfigurationBuilder().AddNacosConfiguration(options =>
+        {
+            options.ServerAddresses = [container.HttpAddress];
+            options.DataIds = [key.DataId];
+            options.LoggerFactory = log;
+        }).Build();
+
+        using ((IDisposable)root)
+        {
+            root["version"].ShouldBe("1");
+            root.Reload();
+            log.Events.Count(id => id == 4024).ShouldBe(1, "the previous listener must be removed during reload");
+
+            var updated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = root.GetReloadToken().RegisterChangeCallback(_ => updated.TrySetResult(), null);
+            await client.Config.PublishConfigAsync(key, "{\"version\":2}", "json", ct: ct);
+            await updated.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            root["version"].ShouldBe("2");
+        }
+
+        log.Events.Count(id => id == 4024).ShouldBe(2, "disposal must remove the replacement listener");
     }
 
     [Fact]

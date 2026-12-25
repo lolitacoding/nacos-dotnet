@@ -568,6 +568,27 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
         }
     }
 
+    // Started once under the connect gate. A slow probe or reconnect cannot overlap the next tick.
+    private async Task MonitorHealthAsync(CancellationToken ct)
+    {
+        using var timer = new PeriodicTimer(_options.HealthCheckInterval, _timeProvider);
+        try
+        {
+            while (await timer.WaitForNextTickAsync(ct).ConfigureAwait(false))
+            {
+                await HealthCheckAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Connection shutdown cancels both the timer wait and any in-flight probe.
+        }
+        catch (ObjectDisposedException) when (_disposed)
+        {
+            // Shutdown raced the start of the probe.
+        }
+    }
+
     /// <summary>
     /// Runs one health check round, reconnecting when the current connection has gone stale.
     /// </summary>
@@ -586,20 +607,25 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             return;
         }
 
-        bool healthy = false;
+        INacosChannel? channel = _channel;
+        using var timeout = new CancellationTokenSource(_options.HealthCheckTimeout, _timeProvider);
+        using var probe = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
         try
         {
-            await RequestAsync<HealthCheckResponse>(new HealthCheckRequest(), ct).ConfigureAwait(false);
-            healthy = true;
+            await RequestAsync<HealthCheckResponse>(new HealthCheckRequest(), probe.Token).ConfigureAwait(false);
+            return;
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested && !ct.IsCancellationRequested)
+        {
+            // The probe timed out. The reconnect uses the connection lifetime token.
         }
         catch (NacosException)
         {
-            // Any failure means the connection cannot be trusted; fall through and reconnect.
+            // A failed probe invalidates only the channel it was sent on.
         }
 
-        if (healthy)
+        if (channel is null || !ReferenceEquals(channel, _channel) || _state != NacosTransportState.Connected)
         {
-            Touch();
             return;
         }
 
@@ -721,7 +747,12 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
                     }
 
                     _serverIndex = index;
-                    _everConnected = true;
+                    if (!_everConnected)
+                    {
+                        _everConnected = true;
+                        _ = MonitorHealthAsync(_shutdownToken);
+                    }
+
                     SetState(NacosTransportState.Connected, address.Original);
 
                     if (isReconnect)

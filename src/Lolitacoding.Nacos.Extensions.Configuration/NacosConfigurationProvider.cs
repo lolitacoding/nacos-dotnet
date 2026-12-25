@@ -28,19 +28,11 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
     private readonly NacosConfigurationSourceOptions _options;
     private readonly ILogger _logger;
 
-    /// <summary>
-    /// The flattened section contributed by each data id, keyed by data id.
-    /// </summary>
-    private readonly Dictionary<string, Dictionary<string, string?>> _sections =
-        new(StringComparer.Ordinal);
-
-    /// <summary>The live subscriptions, disposed when the provider is disposed.</summary>
-    private readonly List<IAsyncDisposable> _subscriptions = [];
-
-    /// <summary>Guards <see cref="_sections"/> and every read of it.</summary>
-    private readonly object _sync = new();
-
-    private NacosClient? _client;
+    // Load and disposal own the client lifetime. Callbacks take only _sync, since Load waits
+    // synchronously for each listener to supply its first value.
+    private readonly Lock _lifetime = new();
+    private readonly Lock _sync = new();
+    private Watch? _active;
     private bool _disposed;
 
     /// <summary>
@@ -57,30 +49,36 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
     /// <inheritdoc />
     public override void Load()
     {
-        if (_disposed)
+        Watch? previous;
+        lock (_lifetime)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            var next = new Watch(NacosClient.Create(_options.ToClientOptions(), loggerFactory: _options.LoggerFactory));
+            try
+            {
+                StartWatching(next);
+                lock (_sync)
+                {
+                    // Publish only after all data ids have been seeded. A failed reload leaves
+                    // the previous view and its live listeners available to the host.
+                    Data = Merge(next);
+                    previous = _active;
+                    _active = next;
+                }
+            }
+            catch
+            {
+                next.Dispose();
+                throw;
+            }
         }
 
-        _client = NacosClient.Create(_options.ToClientOptions(), loggerFactory: _options.LoggerFactory);
-
-        try
-        {
-            _client.ConnectAsync().GetAwaiter().GetResult();
-        }
-        catch (NacosException ex) when (_options.Optional)
-        {
-            // In optional mode the process is expected to keep running against whatever it has
-            // locally, so an unreachable server is a warning rather than a startup failure.
-            NacosConfigurationLog.ConnectFailed(_logger, ex.Message);
-        }
-
-        foreach (string dataId in _options.DataIds)
-        {
-            Subscribe(dataId);
-        }
-
-        Publish();
+        previous?.Dispose();
+        OnReload();
         NacosConfigurationLog.Loaded(_logger, _options.DataIds.Count, Data.Count);
         NacosConfigurationLog.StartedWatching(
             _logger, _options.DataIds.Count, string.Join(", ", _options.DataIds));
@@ -89,43 +87,44 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
     /// <inheritdoc />
     void IDisposable.Dispose()
     {
-        if (_disposed)
+        Watch? previous;
+        lock (_lifetime)
         {
-            return;
-        }
-
-        _disposed = true;
-
-        // Dispose the subscriptions before the client: removing a listener talks to the client,
-        // and doing it the other way round would leave the callbacks pointing at a dead client.
-        foreach (IAsyncDisposable subscription in _subscriptions)
-        {
-            try
+            if (_disposed)
             {
-                subscription.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                return;
             }
-            catch (NacosException)
+
+            _disposed = true;
+            lock (_sync)
             {
-                // Best-effort: the connection is closing anyway.
+                previous = _active;
+                _active = null;
             }
         }
 
-        _subscriptions.Clear();
-
+        previous?.Dispose();
         NacosConfigurationLog.StoppedWatching(_logger, _options.DataIds.Count);
+    }
 
-        if (_client is not null)
+    private void StartWatching(Watch watch)
+    {
+        try
         {
-            _client.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            _client = null;
+            watch.Client.ConnectAsync().GetAwaiter().GetResult();
+        }
+        catch (NacosException ex) when (_options.Optional)
+        {
+            NacosConfigurationLog.ConnectFailed(_logger, ex.Message);
+        }
+
+        foreach (string dataId in _options.DataIds)
+        {
+            Subscribe(watch, dataId);
         }
     }
 
-    /// <summary>
-    /// Subscribes to a data id and records the change callback.
-    /// </summary>
-    /// <param name="dataId">The data id to observe.</param>
-    private void Subscribe(string dataId)
+    private void Subscribe(Watch watch, string dataId)
     {
         var key = new NacosConfigKey(dataId, _options.GroupName, _options.Namespace);
 
@@ -133,13 +132,13 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         {
             // Registering a listener also delivers the current value, so this both seeds the
             // section and arranges to be told about later changes.
-            IAsyncDisposable subscription = _client!
+            IAsyncDisposable subscription = watch.Client
                 .Config
-                .AddListenerAsync(key, (change, _) => OnChangeAsync(dataId, change))
+                .AddListenerAsync(key, (change, _) => OnChangeAsync(watch, dataId, change))
                 .GetAwaiter()
                 .GetResult();
 
-            _subscriptions.Add(subscription);
+            watch.Subscriptions.Add(subscription);
         }
         catch (NacosException ex) when (_options.Optional)
         {
@@ -147,13 +146,7 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         }
     }
 
-    /// <summary>
-    /// Applies a change pushed for a data id.
-    /// </summary>
-    /// <param name="dataId">The data id that changed.</param>
-    /// <param name="change">The new value.</param>
-    /// <returns>A completed task; the work is synchronous.</returns>
-    private Task OnChangeAsync(string dataId, NacosConfigChange change)
+    private Task OnChangeAsync(Watch watch, string dataId, NacosConfigChange change)
     {
         Dictionary<string, string?> section = change.Content is null
             // A deleted data id contributes nothing; its keys must vanish from the view.
@@ -165,32 +158,26 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
                 _logger);
 
         bool changed;
-        bool isInitial;
-
         lock (_sync)
         {
-            if (_disposed)
+            changed = !SectionsEqual(watch.Sections.GetValueOrDefault(dataId), section);
+            watch.Sections[dataId] = section;
+            if (watch != _active)
             {
+                // Initial values seed a pending load. Late callbacks belong to a retired client.
                 return Task.CompletedTask;
             }
 
-            isInitial = !_sections.ContainsKey(dataId);
-            changed = !SectionsEqual(_sections.GetValueOrDefault(dataId), section);
-            _sections[dataId] = section;
-        }
-
-        if (isInitial)
-        {
-            // The value delivered while subscribing only seeds the section; Load publishes once
-            // every data id has arrived, so reporting a reload here would claim a change that no
-            // consumer can observe.
-            return Task.CompletedTask;
+            if (changed)
+            {
+                Data = Merge(watch);
+            }
         }
 
         if (changed)
         {
             NacosConfigurationLog.Reloading(_logger, dataId);
-            Publish();
+            OnReload();
         }
         else
         {
@@ -200,33 +187,45 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         return Task.CompletedTask;
     }
 
-    /// <summary>
-    /// Rebuilds the public view from the per-data-id sections and signals a reload.
-    /// </summary>
-    private void Publish()
+    private Dictionary<string, string?> Merge(Watch watch)
     {
         var merged = new Dictionary<string, string?>(StringComparer.Ordinal);
-
-        lock (_sync)
+        // Later data ids take precedence over earlier ones.
+        foreach (string dataId in _options.DataIds)
         {
-            // The sections are merged in the order the data ids were declared, so a later data id
-            // overrides an earlier one for the same key.
-            foreach (string dataId in _options.DataIds)
+            if (watch.Sections.TryGetValue(dataId, out Dictionary<string, string?>? section))
             {
-                if (_sections.TryGetValue(dataId, out Dictionary<string, string?>? section))
+                foreach (KeyValuePair<string, string?> entry in section)
                 {
-                    foreach (KeyValuePair<string, string?> entry in section)
-                    {
-                        merged[entry.Key] = entry.Value;
-                    }
+                    merged[entry.Key] = entry.Value;
                 }
             }
         }
 
-        // Assigning the whole dictionary rather than mutating the existing one means a concurrent
-        // reader always sees a complete view, never a half-merged one.
-        Data = merged;
-        OnReload();
+        return merged;
+    }
+
+    private sealed class Watch(NacosClient client) : IDisposable
+    {
+        public NacosClient Client { get; } = client;
+        public List<IAsyncDisposable> Subscriptions { get; } = [];
+        public Dictionary<string, Dictionary<string, string?>> Sections { get; } = new(StringComparer.Ordinal);
+
+        public void Dispose()
+        {
+            using IDisposable owner = Client;
+            foreach (IAsyncDisposable subscription in Subscriptions)
+            {
+                try
+                {
+                    subscription.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
+                catch (NacosException)
+                {
+                    // The client closes the connection even if the server cannot unsubscribe.
+                }
+            }
+        }
     }
 
     /// <summary>

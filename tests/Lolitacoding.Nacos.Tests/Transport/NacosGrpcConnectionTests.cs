@@ -653,34 +653,29 @@ public sealed class NacosGrpcConnectionTests
         Volatile.Read(ref created).ShouldBeLessThanOrEqualTo(4);
     }
 
-    [Fact]
-    public async Task HealthCheck_ReconnectsWhenTheServerStopsAnswering()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task HealthCheck_ReconnectsWhenTheServerStopsAnswering(bool timeout)
     {
         var first = new FakeNacosDuplexStream();
         var second = new FakeNacosDuplexStream();
         var streams = new Queue<FakeNacosDuplexStream>([first, second]);
-        bool failHealthCheck = false;
-
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var factory = new FakeNacosChannelFactory(
-            address => new FakeNacosChannel(
-                address,
-                request =>
+            address => new FakeNacosChannel(address, FakeServerCheck.Responding(), streams.Dequeue())
+            {
+                HealthCheck = async ct =>
                 {
-                    string type = PayloadCodec.ReadTypeName(request);
-
-                    if (type == "HealthCheckRequest")
+                    started.TrySetResult();
+                    if (timeout)
                     {
-                        if (failHealthCheck)
-                        {
-                            throw new NacosConnectionException("no answer");
-                        }
-
-                        return PayloadCodec.Encode(new HealthCheckResponse());
+                        await Task.Delay(Timeout.InfiniteTimeSpan, ct);
                     }
 
-                    return FakeServerCheck.Responding()(request);
+                    throw new NacosConnectionException("no answer");
                 },
-                streams.Dequeue()));
+            });
 
         var timeProvider = new FakeTimeProvider();
         var options = new NacosOptions
@@ -708,11 +703,20 @@ public sealed class NacosGrpcConnectionTests
             new Random(1234));
 
         await connection.ConnectAsync(TestContext.Current.CancellationToken);
-        failHealthCheck = true;
 
-        // Move the fake clock past the health check interval, then run one round.
-        timeProvider.Advance(TimeSpan.FromSeconds(30));
-        await connection.HealthCheckAsync(TestContext.Current.CancellationToken);
+        // The connection must schedule the probe itself, including on a completely idle stream.
+        timeProvider.Advance(options.HealthCheckInterval);
+        await started.Task.WaitAsync(TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
+        if (timeout)
+        {
+            first.Disposed.ShouldBeFalse();
+            timeProvider.Advance(options.HealthCheckTimeout);
+        }
+
+        await WaitForConditionAsync(
+            () => first.Disposed && connection.State == NacosTransportState.Connected,
+            TimeSpan.FromSeconds(5),
+            TestContext.Current.CancellationToken);
 
         // The stale connection was replaced with a fresh one.
         second.Written.Count.ShouldBe(1);
@@ -722,10 +726,16 @@ public sealed class NacosGrpcConnectionTests
     [Fact]
     public async Task HealthCheck_IsSkippedWhileTheConnectionIsBusy()
     {
-        // A connection that is demonstrably serving traffic must not be probed.
-        var stream = new FakeNacosDuplexStream();
+        int probes = 0;
         var factory = new FakeNacosChannelFactory(
-            address => new FakeNacosChannel(address, FakeServerCheck.Responding(), stream));
+            address => new FakeNacosChannel(address, FakeServerCheck.Responding(), new FakeNacosDuplexStream())
+            {
+                HealthCheck = _ =>
+                {
+                    probes++;
+                    return Task.FromResult(PayloadCodec.Encode(new HealthCheckResponse()));
+                },
+            });
 
         var timeProvider = new FakeTimeProvider();
         var options = new NacosOptions
@@ -747,8 +757,7 @@ public sealed class NacosGrpcConnectionTests
 
         await connection.HealthCheckAsync(TestContext.Current.CancellationToken);
 
-        // No health check request was issued, so no extra stream frame appeared.
-        stream.Written.Count.ShouldBe(1);
+        probes.ShouldBe(0);
     }
 
     [Fact]

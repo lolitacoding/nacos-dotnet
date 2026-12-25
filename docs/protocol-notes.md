@@ -198,6 +198,13 @@ or the other features sharing the connection. See `NacosGrpcConnection.DispatchS
   starting read removes the callback and unsubscribes when it was the last one; otherwise the client
   would keep a listener with no server subscription behind it.
 
+### Concurrent configuration writes
+
+When a writer holds the configuration lock, Nacos can return a `ConfigQueryResponse` with
+`errorCode = 400` (`CONFIG_QUERY_CONFLICT`). This can happen on the first read after publishing.
+The client retries that read after 50 ms and then 100 ms, respecting caller cancellation.
+A third conflict reaches the caller. This rule applies only to the typed query response.
+
 ### Conditional reads and the `304` answer
 
 `ConfigQueryRequest.localMd5` (3.3) says "I already hold the version with this hash". The server

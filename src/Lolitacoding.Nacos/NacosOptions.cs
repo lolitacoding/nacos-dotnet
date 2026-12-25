@@ -436,6 +436,18 @@ public sealed class NacosOptions
                 "NacosOptions.ConnectionTimeout must be greater than zero.");
         }
 
+        if (HealthCheckInterval.TotalMilliseconds is < 1 or > 4294967294)
+        {
+            throw new NacosConfigurationException(
+                "NacosOptions.HealthCheckInterval must be between 1 and 4294967294 milliseconds.");
+        }
+
+        if (HealthCheckTimeout.TotalMilliseconds is < 1 or > 4294967294)
+        {
+            throw new NacosConfigurationException(
+                "NacosOptions.HealthCheckTimeout must be between 1 and 4294967294 milliseconds.");
+        }
+
         ValidateNamespace();
         Config.Validate();
         Naming.Validate();

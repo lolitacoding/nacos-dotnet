@@ -602,20 +602,30 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
 
         ConfigQueryResponse response;
 
-        try
+        for (int attempt = 1; ; attempt++)
         {
-            response = await _connection
-                .RequestAsync<ConfigQueryResponse>(request, ct)
-                .ConfigureAwait(false);
-        }
-        catch (NacosServerException ex) when (ex.ErrorCode == ConfigQueryResponse.ConfigNotFound)
-        {
-            // "Not found" is an ordinary answer for a configuration that has not been created yet,
-            // not a transport failure, so it must not surface as an exception.
-            NacosConfigLog.NotFound(_logger, key.ToString());
-            return new NacosConfigResult(
-                key, content: null, md5: null, contentType: null,
-                DateTimeOffset.MinValue, fromLocalCache: false);
+            try
+            {
+                response = await _connection
+                    .RequestAsync<ConfigQueryResponse>(request, ct)
+                    .ConfigureAwait(false);
+                break;
+            }
+            catch (NacosServerException ex) when (attempt < 3 && ex is
+                { ErrorCode: ConfigQueryResponse.ConfigQueryConflict, Response: ConfigQueryResponse })
+            {
+                // A concurrent publish briefly holds the server's write lock. Only a typed
+                // query conflict is transient here, since a transport 400 has other meanings.
+                await Task.Delay(TimeSpan.FromMilliseconds(50 * attempt), _timeProvider, ct)
+                    .ConfigureAwait(false);
+            }
+            catch (NacosServerException ex) when (ex.ErrorCode == ConfigQueryResponse.ConfigNotFound)
+            {
+                NacosConfigLog.NotFound(_logger, key.ToString());
+                return new NacosConfigResult(
+                    key, content: null, md5: null, contentType: null,
+                    DateTimeOffset.MinValue, fromLocalCache: false);
+            }
         }
 
         // Only the not-found code above means the configuration is absent. Empty and

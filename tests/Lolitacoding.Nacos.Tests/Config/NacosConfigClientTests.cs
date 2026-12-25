@@ -127,6 +127,49 @@ public sealed class NacosConfigClientTests
     }
 
     [Fact]
+    public async Task GetConfig_RetriesWhileTheServerIsWritingTheConfiguration()
+    {
+        int calls = 0;
+        using Harness harness = CreateHarness(_ => ++calls == 1
+            ? QueryConflict()
+            : QueryResponse("ready", "text"));
+
+        NacosConfigResult result = await harness.GetAsync(Key, TestContext.Current.CancellationToken);
+
+        result.Content.ShouldBe("ready");
+        calls.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData(true, 3)]
+    [InlineData(false, 1)]
+    public async Task GetConfig_BoundsConflictRetriesAndPropagatesTransportErrors(bool query, int expectedCalls)
+    {
+        int calls = 0;
+        using Harness harness = CreateHarness(_ =>
+        {
+            calls++;
+            return query ? QueryConflict() : PayloadCodec.Encode(new ErrorResponse
+            {
+                ResultCode = 500,
+                ErrorCode = 400,
+            });
+        });
+
+        NacosServerException error = await Should.ThrowAsync<NacosServerException>(
+            () => harness.GetAsync(Key, TestContext.Current.CancellationToken));
+
+        error.ErrorCode.ShouldBe(400);
+        calls.ShouldBe(expectedCalls);
+    }
+
+    private static Payload QueryConflict() => PayloadCodec.Encode(new ConfigQueryResponse
+    {
+        ResultCode = 500,
+        ErrorCode = ConfigQueryResponse.ConfigQueryConflict,
+    });
+
+    [Fact]
     public async Task GetConfig_RejectsContentThatFailsItsIntegrityCheck()
     {
         // Applying content whose hash does not match what the server reported would silently
@@ -1031,8 +1074,10 @@ public sealed class NacosConfigClientTests
 
         await harness.ConnectAsync(TestContext.Current.CancellationToken);
 
-        Task<IAsyncDisposable> first = harness.Client.AddListenerAsync(
-            Key, (_, _) => Task.CompletedTask, TestContext.Current.CancellationToken);
+        // The fake server blocks synchronously. Keep the test thread free to start the second caller.
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        Task<IAsyncDisposable> first = Task.Run(
+            () => harness.Client.AddListenerAsync(Key, (_, _) => Task.CompletedTask, ct), ct);
 
         await firstListenStarted.Task.WaitAsync(
             TimeSpan.FromSeconds(5), TestContext.Current.CancellationToken);
@@ -1040,9 +1085,7 @@ public sealed class NacosConfigClientTests
         Task<IAsyncDisposable> second = harness.Client.AddListenerAsync(
             Key, (_, _) => Task.CompletedTask, TestContext.Current.CancellationToken);
 
-        // Give the second caller time to reach the gate before the first attempt fails. Without
-        // the gate it would already have joined the half-built registration.
-        await Task.Delay(TimeSpan.FromMilliseconds(100), TestContext.Current.CancellationToken);
+        second.IsCompleted.ShouldBeFalse();
         release.Set();
 
         await Should.ThrowAsync<NacosServerException>(() => first);
