@@ -77,6 +77,9 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// </summary>
     private readonly NacosKeyedGate _serviceStateSync = new();
 
+    // An old unsubscribe must finish before a replacement can subscribe on the same connection.
+    private readonly NacosKeyedGate _subscriptionSync = new();
+
     /// <summary>
     /// Re-sends every watch periodically, or <see langword="null"/> until the first watch is opened.
     /// </summary>
@@ -91,7 +94,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// <summary>Prevents two redo passes from overlapping when one outlives the interval.</summary>
     private int _redoRunning;
 
-    private bool _disposed;
+    private volatile bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NacosNamingClient"/> class.
@@ -524,13 +527,26 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
 
         string id = SubscriptionId(resolved, clusters);
 
-        Subscription subscription = _subscriptions.GetOrAdd(
-            id, _ => new Subscription(resolved, clusters, _logger));
+        Subscription subscription;
+        using (await _subscriptionSync.AcquireAsync(id, ct).ConfigureAwait(false))
+        {
+            if (_disposed)
+            {
+                yield break;
+            }
 
-        subscription.Attach(consumer);
+            subscription = _subscriptions.GetOrAdd(id, _ => new Subscription(resolved, clusters, _logger));
+            subscription.Attach(consumer);
+        }
 
         try
         {
+            // Disposal can complete the subscription between lookup and attachment.
+            if (_disposed)
+            {
+                yield break;
+            }
+
             SubscribeServiceResponse response = await SendSubscribeRequestAsync(
                 resolved, clusters, subscribe: true, ct).ConfigureAwait(false);
 
@@ -552,11 +568,12 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         }
         finally
         {
+            using NacosKeyedGate.Lease lease = await _subscriptionSync
+                .AcquireAsync(id, CancellationToken.None).ConfigureAwait(false);
             subscription.Detach(consumer);
 
-            if (subscription.IsEmpty)
+            if (subscription.IsEmpty && _subscriptions.TryRemove(id, out _))
             {
-                _subscriptions.TryRemove(id, out _);
                 await UnsubscribeQuietlyAsync(resolved, clusters).ConfigureAwait(false);
             }
         }
@@ -994,8 +1011,14 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             }
         }
 
-        foreach (Subscription subscription in _subscriptions.Values)
+        foreach ((string id, Subscription subscription) in _subscriptions)
         {
+            using NacosKeyedGate.Lease lease = await _subscriptionSync.AcquireAsync(id, ct).ConfigureAwait(false);
+            if (!_subscriptions.TryGetValue(id, out Subscription? active) || active != subscription)
+            {
+                continue;
+            }
+
             try
             {
                 SubscribeServiceResponse response = await SendSubscribeRequestAsync(

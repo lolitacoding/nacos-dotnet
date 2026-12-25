@@ -893,6 +893,39 @@ public sealed class NacosConfigClientTests
     }
 
     [Fact]
+    public async Task Listen_DeliversOneInitialValueAndCompletesOnDisposal()
+    {
+        using Harness harness = CreateHarness(ListenThenQuery("v1"));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await harness.ConnectAsync(ct);
+        await using var changes = harness.Client.ListenAsync(Key, ct).GetAsyncEnumerator(ct);
+        (await changes.MoveNextAsync()).ShouldBeTrue();
+        changes.Current.Content.ShouldBe("v1");
+
+        Task<bool> pending = changes.MoveNextAsync().AsTask();
+        await harness.Client.DisposeAsync();
+        (await pending.WaitAsync(TimeSpan.FromSeconds(2), ct)).ShouldBeFalse();
+    }
+
+    [Fact]
+    public async Task AddListener_DoesNotRepeatTheSameValueToExistingListeners()
+    {
+        using Harness harness = CreateHarness(ListenThenQuery("v1"));
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await harness.ConnectAsync(ct);
+        var received = new List<string?>();
+        await using IAsyncDisposable first = await harness.Client.AddListenerAsync(Key, (change, _) =>
+        {
+            received.Add(change.Content);
+            return Task.CompletedTask;
+        }, ct);
+        await using IAsyncDisposable second = await harness.Client.AddListenerAsync(
+            Key, (_, _) => Task.CompletedTask, ct);
+        received.ShouldBe(["v1"]);
+        harness.ListenRequests().ShouldHaveSingleItem();
+    }
+
+    [Fact]
     public async Task AddListener_RollsBackWhenTheInitialReadFails()
     {
         // The server registration is taken before the starting value is read, so a failed read

@@ -97,7 +97,8 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     /// <summary>Serialises additions to the filter chain.</summary>
     private readonly object _filterSync = new();
 
-    private bool _disposed;
+    private volatile bool _disposed;
+    private readonly CancellationTokenSource _shutdown = new();
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NacosConfigClient"/> class.
@@ -424,10 +425,13 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
 
         NacosConfigKey resolved = key.WithDefaultNamespace(_options.Namespace);
 
-        // The current value is published first so a consumer can initialise from the same code
-        // path that handles later changes.
-        NacosConfigResult initial = await GetConfigAsync(resolved, ct).ConfigureAwait(false);
-        yield return new NacosConfigChange(resolved, initial);
+        // When disconnected, the initial read can still be served from a snapshot.
+        NacosConfigResult? snapshot = null;
+        if (_connection.State != NacosTransportState.Connected)
+        {
+            snapshot = await GetConfigAsync(resolved, ct).ConfigureAwait(false);
+            yield return new NacosConfigChange(resolved, snapshot);
+        }
 
         // A bounded channel decouples the server's pushes from the consumer's pace. Without it, a
         // slow listener would stall the shared read loop and delay every other listener.
@@ -438,13 +442,20 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
                 SingleReader = true,
             });
 
+        using CancellationTokenRegistration completion = _shutdown.Token.Register(
+            static state => ((ChannelWriter<NacosConfigChange>)state!).TryComplete(), queue.Writer);
         await using ListenerHandle handle = await RegisterAsync(
             resolved,
             (change, _) =>
             {
                 // Dropping the oldest change is preferable to blocking: the newest value is the
                 // one that matters, and the consumer re-reads on any notification anyway.
-                queue.Writer.TryWrite(change);
+                if (snapshot is null || !NacosMd5.AreEqual(snapshot.Md5, change.Result.Md5))
+                {
+                    queue.Writer.TryWrite(change);
+                }
+
+                snapshot = null;
                 return Task.CompletedTask;
             },
             ct).ConfigureAwait(false);
@@ -516,6 +527,8 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         _disposed = true;
 
         _connection.Reconnected -= OnReconnectedAsync;
+        await _shutdown.CancelAsync().ConfigureAwait(false);
+        _shutdown.Dispose();
 
         // Registrations hold only a list of callbacks, so there is nothing to dispose; clearing
         // the collection releases them.
@@ -749,6 +762,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         string id = key.ToString();
 
         ListenerRegistration registration;
+        Func<NacosConfigChange, CancellationToken, Task>[] recipients;
         NacosConfigResult current;
 
         // Adding the callback, taking the server registration and reading the starting value only
@@ -759,6 +773,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
             .AcquireAsync(id, ct)
             .ConfigureAwait(false))
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             registration = _listeners.GetOrAdd(id, _ => new ListenerRegistration(key));
 
             bool isFirst;
@@ -784,6 +799,11 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
 
                 lock (registration.Sync)
                 {
+                    // A joining listener needs its own seed. Existing listeners only need
+                    // the read if it revealed a change they have not seen yet.
+                    recipients = isFirst || string.Equals(registration.LastMd5, current.Md5, StringComparison.OrdinalIgnoreCase)
+                        ? [onChange]
+                        : [.. registration.Callbacks];
                     registration.LastMd5 = current.Md5;
                 }
             }
@@ -806,7 +826,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         // listener for the same configuration must not deadlock against its own registration.
         try
         {
-            await InvokeSafelyAsync(registration, new NacosConfigChange(key, current), ct)
+            await InvokeSafelyAsync(recipients, new NacosConfigChange(key, current), ct)
                 .ConfigureAwait(false);
         }
         catch
@@ -906,21 +926,15 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     /// <summary>
     /// Invokes every callback registered for a configuration.
     /// </summary>
-    /// <param name="registration">The registration to notify.</param>
+    /// <param name="callbacks">The callbacks to notify.</param>
     /// <param name="change">The change to deliver.</param>
     /// <param name="ct">A token that cancels the notification.</param>
     /// <returns>The number of callbacks that were invoked.</returns>
     private async Task<int> InvokeSafelyAsync(
-        ListenerRegistration registration,
+        Func<NacosConfigChange, CancellationToken, Task>[] callbacks,
         NacosConfigChange change,
         CancellationToken ct)
     {
-        Func<NacosConfigChange, CancellationToken, Task>[] callbacks;
-        lock (registration.Sync)
-        {
-            callbacks = [.. registration.Callbacks];
-        }
-
         foreach (Func<NacosConfigChange, CancellationToken, Task> callback in callbacks)
         {
             try
@@ -964,14 +978,36 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
             notification.Group,
             string.IsNullOrEmpty(notification.Tenant) ? _options.Namespace : notification.Tenant);
 
-        if (!_listeners.TryGetValue(key.ToString(), out ListenerRegistration? registration))
+        string id = key.ToString();
+        NacosConfigChange? change;
+        Func<NacosConfigChange, CancellationToken, Task>[] callbacks;
+        using (await _listenerSync.AcquireAsync(id, ct).ConfigureAwait(false))
         {
-            // A notification for something nobody is listening to: possible after a listener was
-            // removed while a push was already in flight.
-            NacosConfigLog.ChangeNotificationUnmatched(_logger, key.ToString());
-            return;
+            if (!_listeners.TryGetValue(id, out ListenerRegistration? registration))
+            {
+                NacosConfigLog.ChangeNotificationUnmatched(_logger, id);
+                return;
+            }
+
+            change = await FetchChangeAsync(key, registration, ct).ConfigureAwait(false);
+            if (change is null)
+            {
+                return;
+            }
+
+            callbacks = [.. registration.Callbacks];
         }
 
+        // User callbacks can register or remove another listener for the same key.
+        int deliveredTo = await InvokeSafelyAsync(callbacks, change, ct).ConfigureAwait(false);
+        NacosConfigLog.ChangeDelivered(_logger, id, deliveredTo);
+    }
+
+    private async Task<NacosConfigChange?> FetchChangeAsync(
+        NacosConfigKey key,
+        ListenerRegistration registration,
+        CancellationToken ct)
+    {
         NacosConfigLog.ChangeNotificationReceived(_logger, key.ToString());
 
         NacosConfigResult result;
@@ -988,12 +1024,12 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
             // notification was spurious or repeated. It is dropped here rather than logged as a
             // failed fetch, which is what the exception would otherwise become.
             NacosConfigLog.ChangeIgnored(_logger, key.ToString(), registration.LastMd5);
-            return;
+            return null;
         }
         catch (NacosException ex)
         {
             NacosConfigLog.ContentFetchFailed(_logger, key.ToString(), ex.Message);
-            return;
+            return null;
         }
 
         // Duplicate and spurious notifications are normal — the server may notify on a change
@@ -1002,7 +1038,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         if (NacosMd5.AreEqual(result.Md5, registration.LastMd5))
         {
             NacosConfigLog.ChangeIgnored(_logger, key.ToString(), result.Md5);
-            return;
+            return null;
         }
 
         string? previous = registration.LastMd5;
@@ -1024,15 +1060,10 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
             // the shared read loop or be retried forever. The consumer keeps the value it had and
             // the next genuine change runs the chain again.
             NacosConfigLog.ConfigFilterFailedOnPush(_logger, key.ToString(), ex.Message);
-            return;
+            return null;
         }
 
-        int deliveredTo = await InvokeSafelyAsync(
-            registration,
-            new NacosConfigChange(key, delivered) { PreviousMd5 = previous },
-            ct).ConfigureAwait(false);
-
-        NacosConfigLog.ChangeDelivered(_logger, key.ToString(), deliveredTo);
+        return new NacosConfigChange(key, delivered) { PreviousMd5 = previous };
     }
 
     /// <summary>
@@ -2040,7 +2071,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         private readonly string _id;
         private readonly ListenerRegistration _registration;
         private readonly Func<NacosConfigChange, CancellationToken, Task> _onChange;
-        private bool _disposed;
+        private int _disposed;
 
         public ListenerHandle(
             NacosConfigClient owner,
@@ -2056,12 +2087,11 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
 
         public async ValueTask DisposeAsync()
         {
-            if (_disposed)
+            if (Interlocked.Exchange(ref _disposed, 1) != 0)
             {
                 return;
             }
 
-            _disposed = true;
             await _owner.UnregisterAsync(_id, _registration, _onChange).ConfigureAwait(false);
         }
     }

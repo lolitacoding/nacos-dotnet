@@ -324,6 +324,50 @@ public sealed class NacosGrpcConnectionTests
     }
 
     [Fact]
+    public async Task RequestAsync_ReconnectsOnceWhenTheServerRejectedAnUnregisteredConnection()
+    {
+        int calls = 0;
+        var factory = new FakeNacosChannelFactory(address => new FakeNacosChannel(
+            address,
+            request => PayloadCodec.ReadTypeName(request) == "ServerCheckRequest"
+                ? FakeServerCheck.Responding()(request)
+                : ++calls == 1
+                    ? PayloadCodec.Encode(new ErrorResponse { ResultCode = NacosResponse.FailureCode, ErrorCode = 301 })
+                    : PayloadCodec.Encode(new ConfigQueryResponse { Content = "restored" }),
+            new FakeNacosDuplexStream()));
+        await using var connection = CreateConnection(factory);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await connection.ConnectAsync(ct);
+        ConfigQueryResponse response = await connection.RequestAsync<ConfigQueryResponse>(
+            new ConfigQueryRequest { DataId = "a", Group = "g" }, ct);
+        response.Content.ShouldBe("restored");
+        factory.RequestedAddresses.Count.ShouldBe(2);
+        calls.ShouldBe(2);
+    }
+
+    [Fact]
+    public async Task RequestAsync_DoesNotRetryADomainResponseWithTheSameCode()
+    {
+        int calls = 0;
+        var factory = new FakeNacosChannelFactory(address => new FakeNacosChannel(address, request =>
+        {
+            if (PayloadCodec.ReadTypeName(request) == "ServerCheckRequest")
+            {
+                return FakeServerCheck.Responding()(request);
+            }
+
+            calls++;
+            return PayloadCodec.Encode(new ConfigQueryResponse { ResultCode = NacosResponse.FailureCode, ErrorCode = 301 });
+        }, new FakeNacosDuplexStream()));
+        await using var connection = CreateConnection(factory);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await connection.ConnectAsync(ct);
+        await Should.ThrowAsync<NacosServerException>(() => connection.RequestAsync<ConfigQueryResponse>(
+            new ConfigQueryRequest { DataId = "a", Group = "g" }, ct));
+        calls.ShouldBe(1);
+    }
+
+    [Fact]
     public async Task RequestAsync_ThrowsServerExceptionOnErrorResponse()
     {
         // The server reports transport-level failures as ErrorResponse whatever the request type.
@@ -705,6 +749,21 @@ public sealed class NacosGrpcConnectionTests
 
         // No health check request was issued, so no extra stream frame appeared.
         stream.Written.Count.ShouldBe(1);
+    }
+
+    [Fact]
+    public async Task DisposeAsync_CancelsAPendingConnectAndKeepsShutdownTerminal()
+    {
+        var factory = new FakeNacosChannelFactory(
+            address => new FakeNacosChannel(address, FakeServerCheck.Responding(), new FakeNacosDuplexStream()));
+        var list = new NacosServerList([], isDynamic: true);
+        await using var connection = CreateConnection(factory, list);
+        Task opening = connection.ConnectAsync(TestContext.Current.CancellationToken);
+        await connection.DisposeAsync();
+        list.Replace([Server]);
+        await Should.ThrowAsync<OperationCanceledException>(() => opening);
+        factory.RequestedAddresses.ShouldBeEmpty();
+        connection.State.ShouldBe(NacosTransportState.Shutdown);
     }
 
     [Fact]

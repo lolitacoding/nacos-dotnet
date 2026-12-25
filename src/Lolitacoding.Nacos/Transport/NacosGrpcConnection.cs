@@ -51,9 +51,11 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
     private INacosDuplexStream? _stream;
     private Task? _readLoop;
     private int _serverIndex;
-    private NacosTransportState _state = NacosTransportState.Disconnected;
+    private volatile NacosTransportState _state = NacosTransportState.Disconnected;
     private string? _connectionId;
-    private bool _disposed;
+    private readonly Lock _lifecycle = new();
+    private readonly CancellationToken _shutdownToken;
+    private volatile bool _disposed;
     private IReadOnlyDictionary<string, bool>? _serverAbilities;
 
     /// <summary>
@@ -131,6 +133,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
                 "At least one Nacos server address is required.", nameof(servers));
         }
 
+        _shutdownToken = _shutdown.Token;
         _options = options;
         _module = module;
         _extraLabels = extraLabels;
@@ -203,16 +206,17 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
     {
         ObjectDisposedException.ThrowIf(_disposed, this);
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdownToken);
         try
         {
-            await EstablishAsync(isReconnect: false, ct).ConfigureAwait(false);
+            await EstablishAsync(isReconnect: false, linked.Token).ConfigureAwait(false);
         }
-        catch (NacosConnectionException) when (_options.Optional && !ct.IsCancellationRequested)
+        catch (NacosConnectionException) when (_options.Optional && !linked.IsCancellationRequested)
         {
             // The caller opted into tolerating an unavailable server at startup. Recovery is
             // started in the background so the client becomes usable once the server returns,
             // rather than remaining permanently disconnected.
-            _ = Task.Run(() => HandleConnectionLossAsync(_shutdown.Token), CancellationToken.None);
+            _ = Task.Run(() => HandleConnectionLossAsync(_shutdownToken), CancellationToken.None);
         }
     }
 
@@ -235,6 +239,13 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
 
         try
         {
+            return await SendAsync<TResponse>(request, ct).ConfigureAwait(false);
+        }
+        catch (NacosServerException ex) when (ex is { ErrorCode: 301, Response: ErrorResponse })
+        {
+            // UN_REGISTER is rejected before dispatch. ResolveChannelAsync waits for the first
+            // recovery attempt within the request budget. A second refusal reaches the caller.
+            ct.ThrowIfCancellationRequested();
             return await SendAsync<TResponse>(request, ct).ConfigureAwait(false);
         }
         catch (NacosServerException ex) when (IsTokenRejection(ex.ErrorCode) && _authProvider is not null)
@@ -313,7 +324,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
     /// </remarks>
     private async Task<INacosChannel> ResolveChannelAsync(CancellationToken ct)
     {
-        if (_channel is { } connected)
+        if (_channel is { } connected && _state == NacosTransportState.Connected)
         {
             return connected;
         }
@@ -329,7 +340,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
 
         using var budget = new CancellationTokenSource(_options.RequestTimeout, _timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(
-            ct, budget.Token, _shutdown.Token);
+            ct, budget.Token, _shutdownToken);
 
         try
         {
@@ -341,7 +352,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             // the caller: no connection is coming within the time this request was given.
         }
 
-        if (_channel is { } reconnected)
+        if (_channel is { } reconnected && _state == NacosTransportState.Connected)
         {
             return reconnected;
         }
@@ -410,7 +421,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             {
                 // A dropped connection must not leave the caller without recovery: hand off to the
                 // reconnect path, then let the caller observe the failure and retry.
-                await HandleConnectionLossAsync(_shutdown.Token).ConfigureAwait(false);
+                await HandleConnectionLossAsync(_shutdownToken).ConfigureAwait(false);
                 throw;
             }
 
@@ -427,9 +438,16 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
                 ErrorResponse? error = PayloadCodec.Decode<ErrorResponse>(responsePayload);
                 if (error is not null && !error.Success)
                 {
+                    if (error.ErrorCode == 301 && ReferenceEquals(channel, _channel))
+                    {
+                        SetState(NacosTransportState.Unhealthy);
+                        _ = HandleConnectionLossAsync(_shutdownToken);
+                    }
+
                     throw new NacosServerException(
                         error.ErrorCode,
-                        error.Message ?? "The Nacos server returned an unspecified error.");
+                        error.Message ?? "The Nacos server returned an unspecified error.",
+                        error);
                 }
 
                 throw new NacosServerException(
@@ -592,12 +610,16 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        lock (_lifecycle)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
         }
 
-        _disposed = true;
         SetState(NacosTransportState.Shutdown);
 
         _servers.Changed -= OnServerListChanged;
@@ -606,8 +628,8 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
         TearDown();
 
         _shutdown.Dispose();
-        _connectGate.Dispose();
-        _reconnectGate.Dispose();
+        // Connect and recovery can still be unwinding, including from an observer that
+        // initiated shutdown. Their managed semaphores must remain usable until release.
     }
 
     /// <summary>
@@ -704,6 +726,8 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
 
                     if (isReconnect)
                     {
+                        // A pending request can own a subscription gate needed by replay.
+                        _reconnectProbe?.TrySetResult();
                         await RaiseReconnectedAsync(ct).ConfigureAwait(false);
                     }
 
@@ -744,6 +768,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
     private async Task ConnectToAsync(NacosServerAddress address, CancellationToken ct)
     {
         INacosChannel channel = _channelFactory.Create(address);
+        INacosDuplexStream? stream = null;
         bool published = false;
 
         try
@@ -763,7 +788,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             }
 
             // Step 2: open the notification stream.
-            INacosDuplexStream stream = channel.OpenStream(_shutdown.Token);
+            stream = channel.OpenStream(_shutdownToken);
 
             // Step 3: register the connection as the first frame on that stream. The ability
             // table must be non-null, otherwise the server sends no acknowledgement and the
@@ -779,11 +804,17 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             await stream.WriteAsync(PayloadCodec.Encode(setup, _options.LocalClientIp), ct)
                 .ConfigureAwait(false);
 
-            _channel = channel;
-            _stream = stream;
-            _connectionId = check.ConnectionId;
-            CurrentServer = address;
-            published = true;
+            lock (_lifecycle)
+            {
+                ct.ThrowIfCancellationRequested();
+                ObjectDisposedException.ThrowIf(_disposed, this);
+                _channel = channel;
+                _stream = stream;
+                _connectionId = check.ConnectionId;
+                CurrentServer = address;
+                published = true;
+            }
+
             Touch();
 
             int epoch = ++_connectionEpoch;
@@ -792,7 +823,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             // acknowledges, and reports the failure if the stream dies.
             var handshake = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             _readLoop = Task.Run(
-                () => ReadLoopAsync(stream, handshake, epoch, _shutdown.Token),
+                () => ReadLoopAsync(stream, handshake, epoch, _shutdownToken),
                 CancellationToken.None);
 
             if (check.SupportAbilityNegotiation)
@@ -800,7 +831,8 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
                 // The acknowledgement is only produced when the client advertised abilities, so
                 // waiting for it is safe exactly when the server supports negotiation.
                 using var timeout = new CancellationTokenSource(_options.ConnectionTimeout, _timeProvider);
-                await handshake.Task.WaitAsync(timeout.Token).ConfigureAwait(false);
+                using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, timeout.Token);
+                await handshake.Task.WaitAsync(linked.Token).ConfigureAwait(false);
             }
 
             Touch();
@@ -813,6 +845,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             }
             else
             {
+                stream?.Dispose();
                 channel.Dispose();
             }
 
@@ -904,7 +937,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
             if (!ct.IsCancellationRequested && !_disposed && Volatile.Read(ref _connectionEpoch) == epoch)
             {
                 SetState(NacosTransportState.Disconnected);
-                await HandleConnectionLossAsync(_shutdown.Token).ConfigureAwait(false);
+                await HandleConnectionLossAsync(_shutdownToken).ConfigureAwait(false);
             }
         }
     }
@@ -1034,7 +1067,7 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
         // the new one rather than be sent on the old server.
         SetState(NacosTransportState.Unhealthy);
 
-        _ = Task.Run(() => HandleConnectionLossAsync(_shutdown.Token), CancellationToken.None);
+        _ = Task.Run(() => HandleConnectionLossAsync(_shutdownToken), CancellationToken.None);
     }
 
     /// <summary>
@@ -1189,13 +1222,17 @@ internal sealed class NacosGrpcConnection : IAsyncDisposable
     /// <param name="serverAddress">The server the change concerns, when known.</param>
     private void SetState(NacosTransportState state, string? serverAddress = null)
     {
-        NacosTransportState previous = _state;
-        if (previous == state)
+        NacosTransportState previous;
+        lock (_lifecycle)
         {
-            return;
-        }
+            previous = _state;
+            if (previous == state || (_disposed && state != NacosTransportState.Shutdown))
+            {
+                return;
+            }
 
-        _state = state;
+            _state = state;
+        }
 
         string previousName = previous.ToString();
         string currentName = state.ToString();

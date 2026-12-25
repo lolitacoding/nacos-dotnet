@@ -43,12 +43,13 @@ internal sealed class GrpcNacosChannel : INacosChannel
             MaxSendMessageSize = 10 * 1024 * 1024,
         };
 
-        // A custom handler is only needed when the caller configured TLS behaviour beyond the
-        // platform defaults; otherwise the channel's default handler handshakes correctly.
-        if (address.UseTls && NacosTlsHandler.CreateHandler(tls) is { } handler)
-        {
-            options.HttpHandler = handler;
-        }
+        // Registration belongs to the physical HTTP/2 connection that owns the setup stream.
+        // Queue excess calls on that connection instead of opening an unregistered second one.
+        SocketsHttpHandler handler = NacosTlsHandler.CreateHandler(address.UseTls ? tls : null)
+            ?? new SocketsHttpHandler();
+        handler.EnableMultipleHttp2Connections = false;
+        options.HttpHandler = handler;
+        options.DisposeHttpClient = true;
 
         _channel = GrpcChannel.ForAddress(address.ToGrpcAddress(), options);
     }
@@ -69,6 +70,10 @@ internal sealed class GrpcNacosChannel : INacosChannel
                 new CallOptions(deadline: DateTime.UtcNow.Add(RequestTimeout), cancellationToken: ct));
 
             return await call.ResponseAsync.ConfigureAwait(false);
+        }
+        catch (RpcException ex) when (ex.StatusCode == StatusCode.Cancelled && ct.IsCancellationRequested)
+        {
+            throw new OperationCanceledException("The gRPC call was cancelled.", ex, ct);
         }
         catch (RpcException ex) when (ex.StatusCode == StatusCode.DeadlineExceeded)
         {

@@ -92,15 +92,14 @@ The ability table must be non-null, or the server sends no acknowledgement at al
 cannot tell when the connection became usable. The acknowledgement wait is only performed when the
 server reported `SupportAbilityNegotiation`.
 
-This client advertises only abilities it actually implements:
+The ability table advertises `fuzzyWatch`, `lock`, `mcp` and `radWatchV1`.
 
-```text
-fuzzyWatch = false
-lock       = false
-```
-
-Advertising a capability it cannot honour would be worse than admitting it is unsupported, because
-the server would route the corresponding work to a client that drops it.
+Nacos registers the HTTP/2 connection that carries the setup stream. Unary calls share that
+connection even when its concurrent stream limit is reached. A transport `ErrorResponse` with
+code 301 (`UN_REGISTER`) rejects the request before dispatch, so the client starts recovery and
+retries once. A typed business response with the same numeric code does not trigger this retry.
+Verified against upstream `9a5c29a`, `GrpcRequestAcceptor.java` lines 135–151,
+`GrpcBiStreamRequestAcceptor.java` lines 186–209 and `NacosException.java` line 189.
 
 See `NacosGrpcConnection.ConnectToAsync` and `BuildAbilityTable`.
 

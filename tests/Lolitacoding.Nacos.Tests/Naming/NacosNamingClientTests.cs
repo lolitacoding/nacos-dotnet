@@ -1272,6 +1272,22 @@ public sealed class NacosNamingClientTests
     }
 
     [Fact]
+    public async Task Subscribe_DisposalAfterTheInitialValuePreventsLateRegistration()
+    {
+        using NamingHarness harness = new();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await harness.ConnectAsync(ct);
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        await using var changes = harness.Client.SubscribeAsync(Service, ct: timeout.Token)
+            .GetAsyncEnumerator(timeout.Token);
+        (await changes.MoveNextAsync()).ShouldBeTrue();
+        await harness.Client.DisposeAsync();
+        timeout.CancelAfter(TimeSpan.FromSeconds(2));
+        (await changes.MoveNextAsync()).ShouldBeFalse();
+        harness.CountRequests("SubscribeServiceRequest").ShouldBe(0);
+    }
+
+    [Fact]
     public async Task Dispose_EndsEverySubscription()
     {
         using NamingHarness harness = new();
