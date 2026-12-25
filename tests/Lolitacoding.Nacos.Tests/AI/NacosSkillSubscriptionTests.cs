@@ -129,6 +129,43 @@ public sealed class NacosSkillSubscriptionTests
     }
 
     [Fact]
+    public async Task ConcurrentSubscribers_ShareTheOpeningReadBeforeRefreshStarts()
+    {
+        var response = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reads = 0;
+        await using var cache = new NacosAIResourceCache<string>(new NacosAIResourceCacheOptions<string>
+        {
+            Query = (_, _, _, _, _) =>
+            {
+                Interlocked.Increment(ref reads);
+                return response.Task;
+            },
+            IsSame = static (left, right) => left == right,
+            Hash = static value => value,
+            Changed = static (_, _) => { },
+            Withdrawn = static _ => { },
+            RefreshFailed = static (_, _, _, _) => { },
+            RefreshInterval = Interval,
+            TimeProvider = TimeProvider.System,
+            Logger = Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
+        });
+
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using var first = cache.SubscribeAsync("hello", null, null, ct).GetAsyncEnumerator(ct);
+        await using var second = cache.SubscribeAsync("hello", null, null, ct).GetAsyncEnumerator(ct);
+        Task<bool> opening = first.MoveNextAsync().AsTask();
+        Task<bool> joining = second.MoveNextAsync().AsTask();
+        await Task.Delay(Interval * 5, ct);
+        int pendingReads = Volatile.Read(ref reads);
+        response.SetResult("v1");
+        (await opening.WaitAsync(Timeout, ct)).ShouldBeTrue();
+        (await joining.WaitAsync(Timeout, ct)).ShouldBeTrue();
+        pendingReads.ShouldBe(1);
+        first.Current.ShouldBe("v1");
+        second.Current.ShouldBe("v1");
+    }
+
+    [Fact]
     public async Task SubscribeSkillAsync_ReportsAWithdrawalAsANullElement()
     {
         var http = new AIHttpTestServer((index, _) => index == 0

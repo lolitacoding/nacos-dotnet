@@ -47,8 +47,9 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
     private readonly NacosAISnapshot<NacosMcpServerDetail>? _snapshot;
 
     private readonly ConcurrentDictionary<string, NacosMcpServerDetail> _servers = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _refreshes = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Subscription> _subscriptions = new(StringComparer.Ordinal);
+    private readonly NacosKeyedGate _opening = new();
+    private readonly Lock _subscriptionSync = new();
+    private readonly ConcurrentDictionary<string, NacosAIResourceSubscription<NacosMcpServerDetail>> _subscriptions = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serializes storing a detail, writing its snapshot and announcing it.
@@ -125,40 +126,40 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
                 SingleReader = true,
             });
 
-        Subscription subscription = _subscriptions.GetOrAdd(key, _ => new Subscription());
-        Consumer consumer = subscription.Attach(queue.Writer);
+        NacosAIResourceSubscription<NacosMcpServerDetail> subscription;
+        NacosMcpServerDetail? seed;
 
-        try
+        // Only one opening read may be in flight per key. Starting a refresh before the
+        // first value is captured can replace it before the subscriber ever sees it.
+        using (await _opening.AcquireAsync(key, ct).ConfigureAwait(false))
         {
-            EnsureRefresh(key, name, version);
-
-            // The cached copy answers a subscription that is already current, so the first read only
-            // goes to the server when nothing was cached for this version yet.
+            ObjectDisposedException.ThrowIf(_disposed, this);
             NacosMcpServerDetail? current = Lookup(key);
-
-            if (current is null)
+            if (current is null && !_subscriptions.ContainsKey(key))
             {
                 current = await TryQueryAsync(name, version, ct).ConfigureAwait(false);
             }
 
-            // The first element is taken from the cache under the gate that stores and announces a
-            // change. A change that is being stored while this read is in flight is therefore either
-            // already part of the state taken here or announced after this consumer is past its
-            // first element, never both.
-            NacosMcpServerDetail? seed;
-
             await _publishGate.WaitAsync(ct).ConfigureAwait(false);
-
             try
             {
-                consumer.MarkSeeded();
-                seed = Lookup(key) ?? current;
+                lock (_subscriptionSync)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    subscription = _subscriptions.GetOrAdd(key, static _ => new NacosAIResourceSubscription<NacosMcpServerDetail>());
+                    subscription.Writers.Add(queue.Writer);
+                    seed = Lookup(key) ?? current;
+                    subscription.Refresh ??= StartRefresh(name, version);
+                }
             }
             finally
             {
                 _publishGate.Release();
             }
+        }
 
+        try
+        {
             if (seed is not null)
             {
                 yield return seed;
@@ -171,12 +172,13 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
         }
         finally
         {
-            subscription.Detach(consumer);
-
-            if (subscription.IsEmpty)
+            lock (_subscriptionSync)
             {
-                _subscriptions.TryRemove(new KeyValuePair<string, Subscription>(key, subscription));
-                StopRefresh(key);
+                subscription.Writers.Remove(queue.Writer);
+                if (subscription.Writers.Count == 0 && _subscriptions.TryRemove(key, out _))
+                {
+                    subscription.Refresh?.Cancel();
+                }
             }
         }
     }
@@ -217,25 +219,19 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
     /// <inheritdoc />
     public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        lock (_subscriptionSync)
         {
-            return ValueTask.CompletedTask;
-        }
+            _disposed = true;
+            foreach (NacosAIResourceSubscription<NacosMcpServerDetail> subscription in _subscriptions.Values)
+            {
+                subscription.Refresh?.Cancel();
+                foreach (var writer in subscription.Writers)
+                {
+                    writer.TryComplete();
+                }
+            }
 
-        _disposed = true;
-
-        // Stopping the loops first means no further server traffic; completing the channels then
-        // ends the enumerations a caller may still be reading instead of leaving them hanging.
-        foreach (CancellationTokenSource source in _refreshes.Values)
-        {
-            source.Cancel();
-        }
-
-        _refreshes.Clear();
-
-        foreach (Subscription subscription in _subscriptions.Values)
-        {
-            subscription.Complete();
+            _subscriptions.Clear();
         }
 
         return ValueTask.CompletedTask;
@@ -431,35 +427,20 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
     /// <param name="detail">The changed detail.</param>
     private void Publish(string key, NacosMcpServerDetail detail)
     {
-        if (!_subscriptions.TryGetValue(key, out Subscription? subscription))
+        lock (_subscriptionSync)
         {
-            return;
-        }
+            if (!_subscriptions.TryGetValue(key, out NacosAIResourceSubscription<NacosMcpServerDetail>? subscription))
+            {
+                return;
+            }
 
-        subscription.Publish(detail);
+            subscription.Publish(detail);
+        }
 
         NacosAILog.McpServerChanged(
             _logger,
             detail.Name ?? string.Empty,
             detail.VersionDetail?.Version ?? detail.Version ?? string.Empty);
-    }
-
-    /// <summary>
-    /// Starts a refresh loop for a subscribed version.
-    /// </summary>
-    /// <param name="key">The cache key.</param>
-    /// <param name="name">The server name.</param>
-    /// <param name="version">The version, or <see langword="null"/> for the latest one.</param>
-    private void EnsureRefresh(string key, string name, string? version)
-    {
-        CancellationTokenSource source = _refreshes.GetOrAdd(key, _ => StartRefresh(name, version));
-
-        // Disposal can race the first subscription and cancel the loops that already exist; the one
-        // created above would otherwise run on after the client was closed.
-        if (_disposed)
-        {
-            source.Cancel();
-        }
     }
 
     /// <summary>
@@ -475,18 +456,6 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
         _ = Task.Run(() => RefreshAsync(name, version, source), CancellationToken.None);
 
         return source;
-    }
-
-    /// <summary>
-    /// Stops the refresh loop of a version.
-    /// </summary>
-    /// <param name="key">The cache key.</param>
-    private void StopRefresh(string key)
-    {
-        if (_refreshes.TryRemove(key, out CancellationTokenSource? source))
-        {
-            source.Cancel();
-        }
     }
 
     /// <summary>
@@ -538,142 +507,6 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
         finally
         {
             source.Dispose();
-        }
-    }
-
-    /// <summary>
-    /// One version of a server as a set of live consumers.
-    /// </summary>
-    /// <remarks>
-    /// Several consumers can subscribe to the same version; they share one cache entry and one
-    /// refresh loop, and each gets its own queue and its own delivery state so a slow reader does
-    /// not hold up the others and one consumer's first element is not mistaken for another's.
-    /// </remarks>
-    private sealed class Subscription
-    {
-        private readonly HashSet<Consumer> _consumers = [];
-
-        /// <summary>Gets a value indicating whether no consumer is attached any more.</summary>
-        public bool IsEmpty
-        {
-            get
-            {
-                lock (_consumers)
-                {
-                    return _consumers.Count == 0;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Adds a consumer.
-        /// </summary>
-        /// <param name="writer">The queue to publish to.</param>
-        /// <returns>The consumer handle the caller keeps.</returns>
-        public Consumer Attach(ChannelWriter<NacosMcpServerDetail> writer)
-        {
-            var consumer = new Consumer(writer);
-
-            lock (_consumers)
-            {
-                _consumers.Add(consumer);
-            }
-
-            return consumer;
-        }
-
-        /// <summary>
-        /// Removes a consumer.
-        /// </summary>
-        /// <param name="consumer">The consumer that is going away.</param>
-        public void Detach(Consumer consumer)
-        {
-            lock (_consumers)
-            {
-                _consumers.Remove(consumer);
-            }
-        }
-
-        /// <summary>
-        /// Queues a changed detail for every consumer.
-        /// </summary>
-        /// <param name="detail">The changed detail.</param>
-        public void Publish(NacosMcpServerDetail detail)
-        {
-            Consumer[] consumers;
-
-            lock (_consumers)
-            {
-                consumers = [.. _consumers];
-            }
-
-            foreach (Consumer consumer in consumers)
-            {
-                consumer.Deliver(detail);
-            }
-        }
-
-        /// <summary>
-        /// Ends every consumer's enumeration.
-        /// </summary>
-        public void Complete()
-        {
-            Consumer[] consumers;
-
-            lock (_consumers)
-            {
-                consumers = [.. _consumers];
-            }
-
-            foreach (Consumer consumer in consumers)
-            {
-                consumer.Writer.TryComplete();
-            }
-        }
-
-    }
-
-    /// <summary>
-    /// One reader of a subscribed version.
-    /// </summary>
-    /// <remarks>
-    /// The delivery state belongs to the reader rather than to the version, because a consumer that
-    /// subscribes to an already-cached version must still be handed that first detail even though an
-    /// earlier consumer of the same version already was.
-    /// </remarks>
-    private sealed class Consumer
-    {
-        private int _seeded;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="Consumer"/> class.
-        /// </summary>
-        /// <param name="writer">The queue this consumer reads.</param>
-        public Consumer(ChannelWriter<NacosMcpServerDetail> writer) => Writer = writer;
-
-        /// <summary>Gets the queue this consumer reads.</summary>
-        public ChannelWriter<NacosMcpServerDetail> Writer { get; }
-
-        /// <summary>
-        /// Records that the consumer's first element was taken from the cache.
-        /// </summary>
-        public void MarkSeeded() => Volatile.Write(ref _seeded, 1);
-
-        /// <summary>
-        /// Queues a changed detail for a consumer that is past its first element.
-        /// </summary>
-        /// <param name="detail">The changed detail.</param>
-        /// <remarks>
-        /// Called under the cache's publish gate. A consumer that has not taken its first element
-        /// yet is skipped: its opening read takes the detail from the cache instead, so the same
-        /// change would otherwise arrive twice.
-        /// </remarks>
-        public void Deliver(NacosMcpServerDetail detail)
-        {
-            if (Volatile.Read(ref _seeded) != 0)
-            {
-                Writer.TryWrite(detail);
-            }
         }
     }
 }

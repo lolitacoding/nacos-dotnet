@@ -163,8 +163,9 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     private readonly NacosAIResourceCacheOptions<T> _options;
 
     private readonly ConcurrentDictionary<string, T> _resources = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, CancellationTokenSource> _refreshes = new(StringComparer.Ordinal);
-    private readonly ConcurrentDictionary<string, Subscription> _subscriptions = new(StringComparer.Ordinal);
+    private readonly NacosKeyedGate _opening = new();
+    private readonly Lock _subscriptionSync = new();
+    private readonly ConcurrentDictionary<string, NacosAIResourceSubscription<T?>> _subscriptions = new(StringComparer.Ordinal);
 
     /// <summary>
     /// Serializes storing a state, writing its snapshot and announcing it.
@@ -228,38 +229,39 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
                 SingleReader = true,
             });
 
-        Subscription subscription = _subscriptions.GetOrAdd(key, _ => new Subscription());
-        Consumer consumer = subscription.Attach(queue.Writer);
+        NacosAIResourceSubscription<T?> subscription;
+        T? seed;
 
-        try
+        // Only one opening read may be in flight per key. Starting a refresh before the
+        // first value is captured can replace it before the subscriber ever sees it.
+        using (await _opening.AcquireAsync(key, ct).ConfigureAwait(false))
         {
-            EnsureRefresh(key, name, version, label);
-
-            // The cached copy answers a subscription that is already current, so the first read only
-            // goes to the server when nothing was cached for this selector yet.
-            if (Lookup(key) is null)
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            if (Lookup(key) is null && !_subscriptions.ContainsKey(key))
             {
                 await TryQueryAsync(name, version, label, key, ct).ConfigureAwait(false);
             }
 
-            // The first element is taken from the cache under the gate that stores and announces a
-            // change. A change that is being stored while this read is in flight is therefore either
-            // already part of the state taken here or announced after this consumer is past its
-            // first element, never both.
-            T? seed;
-
             await _publishGate.WaitAsync(ct).ConfigureAwait(false);
-
             try
             {
-                consumer.MarkSeeded();
-                seed = Lookup(key);
+                lock (_subscriptionSync)
+                {
+                    ObjectDisposedException.ThrowIf(_disposed, this);
+                    subscription = _subscriptions.GetOrAdd(key, static _ => new NacosAIResourceSubscription<T?>());
+                    subscription.Writers.Add(queue.Writer);
+                    seed = Lookup(key);
+                    subscription.Refresh ??= StartRefresh(name, version, label, key);
+                }
             }
             finally
             {
                 _publishGate.Release();
             }
+        }
 
+        try
+        {
             yield return seed;
 
             await foreach (T? change in queue.Reader.ReadAllAsync(ct).ConfigureAwait(false))
@@ -269,12 +271,13 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
         }
         finally
         {
-            subscription.Detach(consumer);
-
-            if (subscription.IsEmpty)
+            lock (_subscriptionSync)
             {
-                _subscriptions.TryRemove(new KeyValuePair<string, Subscription>(key, subscription));
-                StopRefresh(key);
+                subscription.Writers.Remove(queue.Writer);
+                if (subscription.Writers.Count == 0 && _subscriptions.TryRemove(key, out _))
+                {
+                    subscription.Refresh?.Cancel();
+                }
             }
         }
     }
@@ -292,25 +295,19 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     /// <inheritdoc />
     public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        lock (_subscriptionSync)
         {
-            return ValueTask.CompletedTask;
-        }
+            _disposed = true;
+            foreach (NacosAIResourceSubscription<T?> subscription in _subscriptions.Values)
+            {
+                subscription.Refresh?.Cancel();
+                foreach (var writer in subscription.Writers)
+                {
+                    writer.TryComplete();
+                }
+            }
 
-        _disposed = true;
-
-        // Stopping the loops first means no further server traffic; completing the channels then
-        // ends the enumerations a caller may still be reading instead of leaving them hanging.
-        foreach (CancellationTokenSource source in _refreshes.Values)
-        {
-            source.Cancel();
-        }
-
-        _refreshes.Clear();
-
-        foreach (Subscription subscription in _subscriptions.Values)
-        {
-            subscription.Complete();
+            _subscriptions.Clear();
         }
 
         return ValueTask.CompletedTask;
@@ -584,9 +581,12 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     /// <param name="resource">The changed resource, or <see langword="null"/> when it was removed.</param>
     private void Publish(string key, T? resource)
     {
-        if (_subscriptions.TryGetValue(key, out Subscription? subscription))
+        lock (_subscriptionSync)
         {
-            subscription.Publish(resource);
+            if (_subscriptions.TryGetValue(key, out NacosAIResourceSubscription<T?>? subscription))
+            {
+                subscription.Publish(resource);
+            }
         }
 
         string name = NameOf(key);
@@ -618,25 +618,6 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     }
 
     /// <summary>
-    /// Starts a refresh loop for a subscribed selector.
-    /// </summary>
-    /// <param name="key">The cache key.</param>
-    /// <param name="name">The resource name.</param>
-    /// <param name="version">The version, or <see langword="null"/> for none.</param>
-    /// <param name="label">The label, or <see langword="null"/> for none.</param>
-    private void EnsureRefresh(string key, string name, string? version, string? label)
-    {
-        CancellationTokenSource source = _refreshes.GetOrAdd(key, _ => StartRefresh(name, version, label, key));
-
-        // Disposal can race the first subscription and cancel the loops that already exist; the one
-        // created above would otherwise run on after the client was closed.
-        if (_disposed)
-        {
-            source.Cancel();
-        }
-    }
-
-    /// <summary>
     /// Creates the cancellation source and task of a refresh loop.
     /// </summary>
     /// <param name="name">The resource name.</param>
@@ -651,18 +632,6 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
         _ = Task.Run(() => RefreshAsync(name, version, label, key, source), CancellationToken.None);
 
         return source;
-    }
-
-    /// <summary>
-    /// Stops the refresh loop of a selector.
-    /// </summary>
-    /// <param name="key">The cache key.</param>
-    private void StopRefresh(string key)
-    {
-        if (_refreshes.TryRemove(key, out CancellationTokenSource? source))
-        {
-            source.Cancel();
-        }
     }
 
     /// <summary>
@@ -736,139 +705,20 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
             source.Dispose();
         }
     }
+}
 
-    /// <summary>
-    /// One selector as a set of live consumers.
-    /// </summary>
-    /// <remarks>
-    /// Several consumers can subscribe to the same selector; they share one cache entry and one
-    /// refresh loop, and each gets its own queue and its own delivery state so a slow reader does
-    /// not hold up the others and one consumer's first element is not mistaken for another's.
-    /// </remarks>
-    private sealed class Subscription
+/// <summary>One refresh loop and its readers, guarded by the owning cache's subscription lock.</summary>
+internal sealed class NacosAIResourceSubscription<T>
+{
+    public HashSet<ChannelWriter<T>> Writers { get; } = [];
+
+    public CancellationTokenSource? Refresh { get; set; }
+
+    public void Publish(T value)
     {
-        private readonly HashSet<Consumer> _consumers = [];
-
-        /// <summary>Gets a value indicating whether no consumer is attached any more.</summary>
-        public bool IsEmpty
+        foreach (ChannelWriter<T> writer in Writers)
         {
-            get
-            {
-                lock (_consumers)
-                {
-                    return _consumers.Count == 0;
-                }
-            }
-        }
-
-        /// <summary>
-        /// Adds a consumer.
-        /// </summary>
-        /// <param name="writer">The queue to publish to.</param>
-        /// <returns>The consumer handle the caller keeps.</returns>
-        public Consumer Attach(ChannelWriter<T?> writer)
-        {
-            var consumer = new Consumer(writer);
-
-            lock (_consumers)
-            {
-                _consumers.Add(consumer);
-            }
-
-            return consumer;
-        }
-
-        /// <summary>
-        /// Removes a consumer.
-        /// </summary>
-        /// <param name="consumer">The consumer that is going away.</param>
-        public void Detach(Consumer consumer)
-        {
-            lock (_consumers)
-            {
-                _consumers.Remove(consumer);
-            }
-        }
-
-        /// <summary>
-        /// Queues a changed state for every consumer.
-        /// </summary>
-        /// <param name="resource">The changed resource, or <see langword="null"/> when it was removed.</param>
-        public void Publish(T? resource)
-        {
-            Consumer[] consumers;
-
-            lock (_consumers)
-            {
-                consumers = [.. _consumers];
-            }
-
-            foreach (Consumer consumer in consumers)
-            {
-                consumer.Deliver(resource);
-            }
-        }
-
-        /// <summary>
-        /// Ends every consumer's enumeration.
-        /// </summary>
-        public void Complete()
-        {
-            Consumer[] consumers;
-
-            lock (_consumers)
-            {
-                consumers = [.. _consumers];
-            }
-
-            foreach (Consumer consumer in consumers)
-            {
-                consumer.Writer.TryComplete();
-            }
-        }
-    }
-
-    /// <summary>
-    /// One reader of a subscribed selector.
-    /// </summary>
-    /// <remarks>
-    /// The delivery state belongs to the reader rather than to the selector, because a consumer that
-    /// subscribes to an already-cached selector must still be handed that first state even though an
-    /// earlier consumer of the same selector already was.
-    /// </remarks>
-    private sealed class Consumer
-    {
-        private int _seeded;
-
-        /// <summary>
-        /// Initializes a new instance of the <see cref="Consumer"/> class.
-        /// </summary>
-        /// <param name="writer">The queue this consumer reads.</param>
-        public Consumer(ChannelWriter<T?> writer) => Writer = writer;
-
-        /// <summary>Gets the queue this consumer reads.</summary>
-        public ChannelWriter<T?> Writer { get; }
-
-        /// <summary>
-        /// Records that the consumer's first element was taken from the cache.
-        /// </summary>
-        public void MarkSeeded() => Volatile.Write(ref _seeded, 1);
-
-        /// <summary>
-        /// Queues a changed state for a consumer that is past its first element.
-        /// </summary>
-        /// <param name="resource">The changed resource, or <see langword="null"/> when it was removed.</param>
-        /// <remarks>
-        /// Called under the cache's publish gate. A consumer that has not taken its first element
-        /// yet is skipped: its opening read takes the state from the cache instead, so the same
-        /// change would otherwise arrive twice.
-        /// </remarks>
-        public void Deliver(T? resource)
-        {
-            if (Volatile.Read(ref _seeded) != 0)
-            {
-                Writer.TryWrite(resource);
-            }
+            writer.TryWrite(value);
         }
     }
 }
