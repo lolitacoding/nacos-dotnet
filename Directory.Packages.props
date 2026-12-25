@@ -34,7 +34,7 @@
   </ItemGroup>
 
   <ItemGroup Label="Optional configuration parsers">
-    <PackageVersion Include="YamlDotNet" Version="18.1.0" />
+    <PackageVersion Include="YamlDotNet" Version="18.1.2" />
   </ItemGroup>
 
   <ItemGroup Label="Testing">
