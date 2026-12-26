@@ -5,20 +5,25 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>页面不存在 — Lolitacoding</title>
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#07090c">
+<meta name="theme-color" content="#ffffff">
+<meta name="color-scheme" content="light dark">
 <link rel="icon" href="/nacos-dotnet/assets/favicon.svg" type="image/svg+xml">
-<link rel="stylesheet" href="/nacos-dotnet/assets/styles.css">
+<link rel="stylesheet" href="/nacos-dotnet/assets/styles.css?v=0.1.0">
+<script>
+  try {
+    if (localStorage.getItem('nacos-site-theme') === 'dark') {
+      document.documentElement.dataset.theme = 'dark';
+      document.querySelector('meta[name="theme-color"]').content = '#0c1324';
+    }
+  } catch (_) {}
+</script>
 </head>
 <body>
-<main class="section" style="min-height: 70vh; display: grid; place-items: center;">
-  <div class="wrap" style="max-width: 620px;">
-    <p class="kicker">404</p>
-    <h1 style="margin: 0 0 16px; font-size: clamp(1.8rem, 1.2rem + 2.4vw, 2.6rem); letter-spacing: -0.02em;">这个地址没有内容</h1>
-    <p class="section-lede" style="margin-bottom: 28px;">
-      链接可能已经过期，或者页面被改名了。首页有完整的特性、包列表和快速开始。
-    </p>
-    <a class="btn btn-primary" href="/nacos-dotnet/">回到首页</a>
-  </div>
+<main class="wrap error">
+  <strong>404</strong>
+  <h1>找不到这个页面</h1>
+  <p>链接可能已过期。请前往首页查找安装命令、代码示例和开发文档。</p>
+  <a class="btn btn-primary" href="/nacos-dotnet/">回到首页</a>
 </main>
 </body>
 </html>

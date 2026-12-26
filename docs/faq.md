@@ -600,10 +600,11 @@ builder.Services.AddOpenTelemetry()
     .WithMetrics(m => m.AddMeter(NacosDiagnostics.MeterName));
 ```
 
-## Why is the package version `0.1.0-preview.*`?
+## How do I install the stable release?
 
-MinVer derives the version from git tags. Before the first `v*` tag, builds are pre-release
-`0.1.0-preview.0`. Tag a commit to publish a stable version.
+Run `dotnet add package Lolitacoding.Nacos --version 0.1.0` in a .NET 11 project.
+All five packages are available on NuGet at `0.1.0`. Local builds use MinVer to derive
+their versions from Git tags. See [Releasing](releasing.md) for the version rules.
 
 ## The integration tests need Docker. What does the unit suite cover?
 

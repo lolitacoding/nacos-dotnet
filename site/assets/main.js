@@ -1,7 +1,30 @@
-/* Tabs and copy buttons. Everything degrades to plain markup without JS:
-   the stylesheet only hides inactive panels under .js. */
 (function () {
   "use strict";
+
+  function initThemeToggle() {
+    var button = document.querySelector("[data-theme-toggle]");
+    var root = document.documentElement;
+    var themeColor = document.querySelector('meta[name="theme-color"]');
+
+    function render() {
+      var dark = root.dataset.theme === "dark";
+      var label = dark ? "切换到亮色主题" : "切换到深色主题";
+      button.setAttribute("aria-label", label);
+      button.title = label;
+      themeColor.content = dark ? "#0c1324" : "#ffffff";
+    }
+
+    button.addEventListener("click", function () {
+      root.dataset.theme = root.dataset.theme === "dark" ? "light" : "dark";
+      try {
+        localStorage.setItem("nacos-site-theme", root.dataset.theme);
+      } catch (_) {
+        // The current page still works when storage is blocked.
+      }
+      render();
+    });
+    render();
+  }
 
   function initTabs(root) {
     var tabs = Array.prototype.slice.call(root.querySelectorAll("[data-tab]"));
@@ -80,42 +103,34 @@
     });
   }
 
-  function initCopyButtons() {
-    var blocks = document.querySelectorAll("pre.code");
-    Array.prototype.forEach.call(blocks, function (pre) {
-      var wrap = document.createElement("div");
-      wrap.className = "copy-wrap";
-      pre.parentNode.insertBefore(wrap, pre);
-      wrap.appendChild(pre);
+  function initCopyButton(block) {
+    var button = document.createElement("button");
+    var label = block.classList.contains("install") ? "复制安装命令" : "复制代码";
+    var status = document.createElement("span");
+    var timer;
+    button.type = "button";
+    button.className = "copy";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1"/></svg>';
+    status.setAttribute("role", "status");
+    block.append(button, status);
 
-      var button = document.createElement("button");
-      button.type = "button";
-      button.className = "copy";
-      button.textContent = "复制";
-      button.setAttribute("aria-label", "复制这段代码");
-      wrap.appendChild(button);
+    function report(message) {
+      clearTimeout(timer);
+      status.textContent = message;
+      timer = setTimeout(function () { status.textContent = ""; }, 1800);
+    }
 
-      button.addEventListener("click", function () {
-        copyText(pre.innerText.replace(/\s+$/, "")).then(
-          function () {
-            button.textContent = "已复制";
-            button.classList.add("is-done");
-            window.setTimeout(function () {
-              button.textContent = "复制";
-              button.classList.remove("is-done");
-            }, 1600);
-          },
-          function () {
-            button.textContent = "复制失败";
-            window.setTimeout(function () {
-              button.textContent = "复制";
-            }, 1600);
-          }
-        );
-      });
+    button.addEventListener("click", function () {
+      copyText(block.querySelector("code").textContent).then(
+        function () { report("已复制"); },
+        function () { report("请手动复制"); }
+      );
     });
   }
 
-  Array.prototype.forEach.call(document.querySelectorAll("[data-tabs]"), initTabs);
-  initCopyButtons();
+  initThemeToggle();
+  document.querySelectorAll("[data-tabs]").forEach(initTabs);
+  document.querySelectorAll(".install, .editor, .panel").forEach(initCopyButton);
 })();

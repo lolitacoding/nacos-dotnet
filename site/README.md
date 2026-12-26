@@ -12,9 +12,10 @@ Lolitacoding 的官网，源码就在本仓库的 `site/` 下，由 GitHub Pages
 | 文件 | 作用 |
 | --- | --- |
 | `index.html` | 整站内容：定位、特性、版本对照、代码示例、包列表、快速开始、文档入口。 |
-| `assets/styles.css` | 全部样式，含响应式断点、`prefers-reduced-motion` 和打印样式。 |
-| `assets/main.js` | 代码标签页（含方向键切换）与复制按钮；禁用 JS 时所有面板仍然可见。 |
+| `assets/styles.css` | 全部样式，含默认亮色主题、深色主题、响应式断点、`prefers-reduced-motion` 和打印样式。 |
+| `assets/main.js` | 主题切换、代码标签页（含方向键切换）与复制按钮；禁用 JS 时所有面板仍然可见。 |
 | `assets/favicon.svg` | 站点图标，也是页头的品牌标记。 |
+| `assets/network.webp` | 首页的 .NET 客户端与服务节点插图。 |
 | `404.html` | GitHub Pages 的自定义 404。 |
 | `robots.txt` / `sitemap.xml` | 搜索引擎用。 |
 | `.nojekyll` | 跳过 Jekyll；即使改回分支发布也不会被处理。 |
@@ -44,4 +45,5 @@ PAT：`actions/configure-pages`、`upload-pages-artifact` 和 `deploy-pages` 都
 - 页面上的版本对照表来自 `docs/faq.md` 与 `docs/releasing.md`，Nacos 支持范围变了要同步。
 - 代码示例必须能编译：它们是从 README 与 `docs/quickstart.md` 抄来的，改了 API 记得一起改。
   配置 watch 的示例使用 `NacosConfigWatchEvent` 的联合类型分支。
-- 数字（单元测试 1077、集成测试 77）会随仓库变化，发版前顺手更新。
+- 发布后同步首页版本、结构化数据、NuGet 链接、安装命令和站点地图日期。测试数字和链接以对应标签的 CI 记录为准，集成测试按矩阵中各组的执行次数合计。
+- 首页默认使用亮色主题，访问者可以在页头切换深色主题；选择会保存在浏览器本地。
