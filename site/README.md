@@ -4,8 +4,7 @@ Lolitacoding 的官网，源码就在本仓库的 `site/` 下，由 GitHub Pages
 
 <https://lolitacoding.github.io/nacos-dotnet/>
 
-单页、手写 HTML/CSS，没有构建步骤、没有框架、没有外部字体或 CDN。改完直接推送，
-`.github/workflows/pages.yml` 会把 `site/` 作为静态站点上传，一两分钟后线上更新。
+站点使用手写 HTML、CSS 与 JavaScript。本地可以直接预览，部署时由 `.github/workflows/pages.yml` 同步正式版信息。
 
 ## 结构
 
@@ -33,9 +32,10 @@ python -m http.server 8080 --directory site
 
 ## 发布
 
-Pages 设置：**Source: GitHub Actions**。工作流只上传 `site/`，不跑构建，也不需要额外的
-PAT：`actions/configure-pages`、`upload-pages-artifact` 和 `deploy-pages` 都用仓库自带的
-`GITHUB_TOKEN`。
+Pages 的发布源为 GitHub Actions。更新站点、正式版标签 CI 成功、发布正式 GitHub Release 或手动运行 Pages 时，工作流从 `main` 检出站点。
+`tools/sync-site.ps1` 选择五个 NuGet 包都已收录的最高稳定标签，按数字比较版本。发布时等候新版本完成索引，超时则保留上次部署，可在索引完成后重跑 Pages。
+
+脚本仅改动工作流中的部署副本。仓库内的版本供离线预览，同时作为部署的最低版本。
 
 站点是项目页，地址带仓库名。页面里的 `canonical`、Open Graph、`sitemap.xml`、`robots.txt`
 和 404 的资源路径都已按 `/nacos-dotnet/` 写好；仓库再改名或绑定自定义域名时，这几处要一起改。
@@ -45,5 +45,5 @@ PAT：`actions/configure-pages`、`upload-pages-artifact` 和 `deploy-pages` 都
 - 页面上的版本对照表来自 `docs/faq.md` 与 `docs/releasing.md`，Nacos 支持范围变了要同步。
 - 代码示例必须能编译：它们是从 README 与 `docs/quickstart.md` 抄来的，改了 API 记得一起改。
   配置 watch 的示例使用 `NacosConfigWatchEvent` 的联合类型分支。
-- 发布后同步首页版本、结构化数据、NuGet 链接、安装命令和站点地图日期。测试数字和链接以对应标签的 CI 记录为准，集成测试按矩阵中各组的执行次数合计。
+- 修改首页版本文案时同步检查 `tools/sync-site.ps1` 的匹配规则。测试数字记录在各版本发布说明中。
 - 首页默认使用亮色主题，访问者可以在页头切换深色主题；选择会保存在浏览器本地。

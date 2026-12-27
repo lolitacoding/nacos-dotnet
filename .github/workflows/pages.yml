@@ -5,7 +5,13 @@ on:
     branches: [main]
     paths:
       - 'site/**'
+      - 'tools/sync-site.ps1'
       - '.github/workflows/pages.yml'
+  workflow_run:
+    workflows: [CI]
+    types: [completed]
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -13,24 +19,36 @@ permissions:
   pages: write
   id-token: write
 
-concurrency:
-  group: pages
-  cancel-in-progress: true
-
 jobs:
   deploy:
+    if: >-
+      github.event_name == 'push' || github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'release' && !github.event.release.prerelease) ||
+      (github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.conclusion == 'success' && vars.NUGET_PUBLISH_ENABLED == 'true' &&
+       startsWith(github.event.workflow_run.head_branch, 'v') && !contains(github.event.workflow_run.head_branch, '-'))
     name: Deploy the site
+    concurrency: pages
     runs-on: ubuntu-latest
     environment:
       name: github-pages
       url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the stable version available for all five packages
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.event.release.tag_name || github.event.workflow_run.head_branch }}
+        run: ./tools/sync-site.ps1 -ReleaseTag $env:RELEASE_TAG -Attempts 25
 
       - name: Configure Pages
         uses: actions/configure-pages@v5
 
-      # The site is already static: no build step, no Node, no package restore.
       - name: Upload the site
         uses: actions/upload-pages-artifact@v3
         with:

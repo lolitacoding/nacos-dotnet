@@ -2,7 +2,7 @@
 
 A git tag is the only thing that publishes. Every job that guards a release runs on the tag, the
 packages are built once and validated before the feed sees them, and the version comes from the tag
-through [MinVer](https://github.com/adamralph/minver) — no file in the repository carries it.
+through [MinVer](https://github.com/adamralph/minver).
 
 ## Version scheme
 
@@ -87,4 +87,8 @@ Rotate the key before it expires. This is otherwise the same path: the tag, the 
    `git push origin v0.1.0`.
 4. Check the tag workflow, including Publish, and the version of all five packages.
 5. Verify the five package pages on nuget.org and restore their exact versions in a clean consumer
-   project using only nuget.org. Create the GitHub release from the tag.
+   project using only nuget.org. Create the GitHub release from the tag using the matching
+   [changelog](../CHANGELOG.md) entry.
+6. Check the [Pages workflow](../.github/workflows/pages.yml) and the published install command.
+   Pages waits for all five stable packages to appear on NuGet. If indexing takes longer than
+   the retry window, rerun Pages once all five are available.
