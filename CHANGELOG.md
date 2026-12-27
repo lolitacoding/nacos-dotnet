@@ -1,0 +1,31 @@
+# Changelog
+
+## [0.1.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.1.0) · 2026-12-25
+
+The first stable release of Lolitacoding.Nacos targets **.NET 11** and **Nacos 3.x**.
+
+```sh
+dotnet add package Lolitacoding.Nacos --version 0.1.0
+```
+
+### Features
+
+- Read, publish and watch configuration. Bind changes to `IConfiguration` and `IOptionsMonitor<T>`.
+- Register instances and resolve service names through `HttpClient` with `http+nacos://`.
+- Acquire renewable lock leases and queue for ownership on Nacos 3.3 or later.
+- Discover MCP servers, prompts, skills, agent specifications and A2A cards. Watch RAD agents on Nacos 3.3 or later.
+- Configure TLS or mutual TLS and export traces and metrics through OpenTelemetry.
+
+### Changes since preview.5
+
+- Retry transient configuration reads during concurrent writes.
+- Release the previous configuration subscriptions when the provider reloads.
+- Probe idle gRPC connections and reconnect after a timeout.
+
+### Packages and compatibility
+
+[Core](https://www.nuget.org/packages/Lolitacoding.Nacos/0.1.0) · [Dependency injection](https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.DependencyInjection/0.1.0) · [Configuration](https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.Configuration/0.1.0) · [Service discovery](https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.ServiceDiscovery/0.1.0) · [ASP.NET Core](https://www.nuget.org/packages/Lolitacoding.Nacos.AspNetCore/0.1.0)
+
+The release passed 1,093 unit tests, 140 integration test executions across five jobs, and a Windows x64 Native AOT publish. The base suite ran against Nacos 3.0.2, 3.2.4 and 3.3.0.
+
+[Quick start](https://github.com/lolitacoding/nacos-dotnet/blob/v0.1.0/docs/quickstart.md) · [Server requirements](https://github.com/lolitacoding/nacos-dotnet/blob/v0.1.0/docs/faq.md#which-nacos-versions-are-supported) · [Release checks](https://github.com/lolitacoding/nacos-dotnet/actions/runs/51758739053)

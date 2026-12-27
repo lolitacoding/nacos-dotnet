@@ -4,6 +4,21 @@ Modern **.NET 11** client SDK for [Nacos](https://nacos.io) 3.x — configuratio
 service registration & discovery, distributed locking, and the AI registry.
 
 [![CI](https://github.com/lolitacoding/nacos-dotnet/actions/workflows/ci.yml/badge.svg)](https://github.com/lolitacoding/nacos-dotnet/actions/workflows/ci.yml)
+[![NuGet version](https://img.shields.io/nuget/v/Lolitacoding.Nacos.svg)](https://www.nuget.org/packages/Lolitacoding.Nacos)
+[![NuGet downloads](https://img.shields.io/nuget/dt/Lolitacoding.Nacos.svg)](https://www.nuget.org/packages/Lolitacoding.Nacos)
+[![License](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+
+## Install
+
+Run this in a .NET 11 project to install the latest stable core package from NuGet.
+
+```sh
+dotnet add package Lolitacoding.Nacos
+```
+
+For a local Nacos server, expose both HTTP (8848) and client gRPC (9848).
+See the [quick start](docs/quickstart.md) for the optional integration packages and the
+[changelog](CHANGELOG.md) for release notes.
 
 ## Why another Nacos client?
 

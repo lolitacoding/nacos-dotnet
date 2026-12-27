@@ -140,11 +140,13 @@ INacosClientFactory / NacosClient
 - [x] **T5.1** Native AOT 发布 sample 验证；确认无 trim/AOT 警告。（`samples/Sample.Aot`；CI 的 `aot` job 在带 MSVC 工具链的 Windows runner 上发布，IL2xxx/IL3xxx 按错误处理）
 - [x] **T5.2** 可观测性：`ActivitySource` + `Meter`（连接状态、请求耗时、重连次数、推送数量）。（`NacosDiagnostics` / `NacosMetrics`）
 - [x] **T5.3** 文档：快速开始、配置项说明、从 `nacos-sdk-csharp` 迁移指南、FAQ。（`docs/quickstart.md`、`docs/configuration.md`、`docs/migration-from-nacos-sdk-csharp.md`、`docs/faq.md`）
-- [x] **T5.4** 五个包已通过 GitHub Actions 和 NuGet Trusted Publishing 发布 `0.1.0-preview.5`，独立 .NET 11 应用已从官方源还原并运行。
+- [x] **T5.4** 五个包已通过 GitHub Actions 和 NuGet Trusted Publishing 发布 [0.1.0 正式版](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.1.0)，独立 .NET 11 应用已从官方源还原并运行。
 - [ ] **T5.5** 核实 NuGet 前缀 `Lolitacoding.*` 保留状态，按需申请。
 
 ### 0.1.0 发布验证记录
 
+- 2026-12-25，标签 `v0.1.0` 指向 `96a07ac`。[发布流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/51758739053)通过 1,093 项单元测试、Windows x64 Native AOT 发布和五组共 140 次集成测试。基础套件在 Nacos 3.0.2、3.2.4、3.3.0 各运行 31 项，AI 套件在 3.2.4 运行 29 项，Agent 与锁套件在 3.3.0 运行 18 项。
+- 官方源独立缓存还原五个正式包，签名、程序集及源码提交校验通过。ASP.NET Core 消费端验证覆盖自动注册、`http+nacos://` 寻址、配置推送与重载，16 并发完成 128 轮读取、监听和查询。2026-12-27 已创建 GitHub Release，详见 [CHANGELOG.md](CHANGELOG.md)。
 - 五个包共 1,447 条公共 API 基线记录，与 `v0.1.0-preview.1` 一致。发布基线移入 `PublicAPI.Shipped.txt`。
 - 预览版验证覆盖真实 Nacos 3.3.0 重启后的重新注册、配置监听恢复与 ASP.NET Core 热更新。16 并发持续 10 分钟，完成 91,520 轮配置读取、监听增删和实例查询，失败 0 次。第 1 至 10 分钟强制 GC 后的托管堆采样为 3.80–3.93 MB。
 - 本机 BenchmarkDotNet ShortRun（32 实例）轮询平均 8.825 ns，加权随机平均 136.388 ns，两项均无托管分配。
