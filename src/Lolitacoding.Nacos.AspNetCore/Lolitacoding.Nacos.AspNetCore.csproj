@@ -4,7 +4,7 @@
     <RootNamespace>Lolitacoding.Nacos.AspNetCore</RootNamespace>
     <AssemblyName>Lolitacoding.Nacos.AspNetCore</AssemblyName>
     <PackageId>Lolitacoding.Nacos.AspNetCore</PackageId>
-    <Description>Automatic Nacos service registration and deregistration for ASP.NET Core applications.</Description>
+    <Description>Automatic Nacos service registration, deregistration and connection readiness checks for ASP.NET Core applications.</Description>
     <!-- References framework ASP.NET Core types; the framework supplies them at run time. -->
     <IsAotCompatible>false</IsAotCompatible>
   </PropertyGroup>

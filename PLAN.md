@@ -152,6 +152,13 @@ INacosClientFactory / NacosClient
 - 本机 BenchmarkDotNet ShortRun（32 实例）轮询平均 8.825 ns，加权随机平均 136.388 ns，两项均无托管分配。
 - 预览后修复了配置并发写入期间的读取冲突、配置源重复加载的监听释放和空闲连接探测。Release 构建通过，1,093 个单元测试通过。
 
+### 0.2.0 开发计划
+
+- [x] ASP.NET Core 就绪检查。通过 `AddHealthChecks().AddNacosHealthCheck()` 读取共享 Config、Naming 连接的本地状态，支持自定义名称、失败状态和标签。示例在 `/ready` 暴露就绪状态，`/health` 用于存活检查。单元测试覆盖双连接状态组合、恢复和 DI 复用，真实 Nacos 3.3.0 节点重启时 `/ready` 依次返回 200、503、200。
+- [ ] 增加 OpenTelemetry 示例，演示如何观测配置、注册和寻址。
+- [ ] 串联配置热更新、服务注册发现与就绪检查，补齐多服务示例及 Aspire 使用说明。
+- [ ] 复核 Java SDK 差异，补充主要调用路径的性能基准。
+
 ### 后续（v1 之后）
 - 在真实阿里云 MSE 环境验证 RAM 签名。
 - 以同样的结构扩展其他国内生态组件（独立仓库）。

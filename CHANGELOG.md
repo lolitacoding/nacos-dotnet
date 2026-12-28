@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- ASP.NET Core applications can use `AddHealthChecks().AddNacosHealthCheck()` to report readiness
+  from the shared Config and Naming connections. The sample exposes this check at `/ready`.
+
 ## [0.1.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.1.0) · 2026-12-25
 
 The first stable release of Lolitacoding.Nacos targets **.NET 11** and **Nacos 3.x**.

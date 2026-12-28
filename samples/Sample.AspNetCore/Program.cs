@@ -42,6 +42,8 @@ builder.Services.AddNacosServiceRegistration(options =>
     // options.Port = 8080;
 });
 
+builder.Services.AddHealthChecks().AddNacosHealthCheck();
+
 WebApplication app = builder.Build();
 
 app.MapGet("/", (IConfiguration configuration) => new
@@ -52,5 +54,6 @@ app.MapGet("/", (IConfiguration configuration) => new
 });
 
 app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+app.MapHealthChecks("/ready");
 
 await app.RunAsync();
