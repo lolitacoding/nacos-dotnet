@@ -1,6 +1,6 @@
 # Lolitacoding.Nacos.AspNetCore
 
-Automatic Nacos service registration and deregistration for ASP.NET Core applications, built on
+Automatic service registration, deregistration and connection readiness checks for ASP.NET Core, built on
 [`Lolitacoding.Nacos`](https://www.nuget.org/packages/Lolitacoding.Nacos) and
 [`Lolitacoding.Nacos.Extensions.DependencyInjection`](https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.DependencyInjection).
 
@@ -29,15 +29,28 @@ builder.Services.AddNacosServiceRegistration(options =>
     // Ip and Port are inferred from the bound server addresses; override for mapped addresses.
     // options.Ip = "10.0.0.5";
     // options.Port = 8080;
-    // options.HealthCheckPath = "/health";
+    // options.HealthCheckPath = "/ready";
 });
+
+builder.Services.AddHealthChecks().AddNacosHealthCheck();
 
 var app = builder.Build();
 
-app.MapGet("/health", () => Results.Ok(new { status = "healthy" }));
+app.MapHealthChecks("/ready");
 
 await app.RunAsync();
 ```
+
+## Connection readiness
+
+`AddNacosHealthCheck()` registers a check named `nacos`. It reads the shared Config and Naming
+clients' local connection states. With the default health check settings, `/ready` returns HTTP 200
+when both connections are up and HTTP 503 while either is down. The next probe reflects a reconnect.
+The check issues no requests and leaves the on-demand Lock and AI connections idle.
+
+The health report entry exposes `config` and `naming` as `Up` or `Down`. Use the optional `name`,
+`failureStatus` and `tags` parameters to integrate with existing health endpoints. The probe can run
+independently of service registration. `HealthCheckPath` only publishes the path in instance metadata.
 
 ## Lifecycle
 
