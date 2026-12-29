@@ -1,4 +1,5 @@
 #nullable enable
+Lolitacoding.Nacos.AspNetCore.NacosHealthChecksBuilderExtensions
 Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationExtensions
 Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions
 Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions.ClusterName.get -> string?
@@ -22,5 +23,6 @@ Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions.ServiceName.get ->
 Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions.ServiceName.set -> void
 Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions.Weight.get -> double
 Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions.Weight.set -> void
+static Lolitacoding.Nacos.AspNetCore.NacosHealthChecksBuilderExtensions.AddNacosHealthCheck(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, string! name = "nacos", Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
 static Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationExtensions.AddNacosServiceRegistration(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationExtensions.AddNacosServiceRegistration(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Lolitacoding.Nacos.AspNetCore.NacosServiceRegistrationOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
