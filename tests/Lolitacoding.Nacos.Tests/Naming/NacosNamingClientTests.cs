@@ -669,20 +669,24 @@ public sealed class NacosNamingClientTests
         info.ReachProtectionThreshold.ShouldBeTrue();
     }
 
-    [Fact]
-    public async Task GetInstances_TreatsANonPositiveWeightAsUnweighted()
+    [Theory]
+    [InlineData(0, 0, false)]
+    [InlineData(-1, 1, true)]
+    public async Task GetInstances_PreservesZeroWeightAndNormalizesInvalidWeights(
+        double wireWeight, double expectedWeight, bool selectable)
     {
-        // A malformed entry must not fail the whole lookup, and a zero weight cannot be balanced.
         using NamingHarness harness = new(handler: request =>
             PayloadCodec.ReadTypeName(request) == "ServiceQueryRequest"
-                ? QueryResponse([Host(port: 8080, weight: 0)])
+                ? QueryResponse([Host(port: 8080, weight: wireWeight)])
                 : NamingHarness.Fallback(request));
         await harness.ConnectAsync(TestContext.Current.CancellationToken);
 
         NacosServiceInfo info = await harness.Client.GetInstancesAsync(
             Service, ct: TestContext.Current.CancellationToken);
 
-        info.Instances[0].Weight.ShouldBe(1.0);
+        info.Instances[0].Weight.ShouldBe(expectedWeight);
+        info.Instances[0].IsSelectable.ShouldBe(selectable);
+        info.HealthyInstances.Count.ShouldBe(selectable ? 1 : 0);
     }
 
     [Fact]
@@ -712,6 +716,72 @@ public sealed class NacosNamingClientTests
 
         await Should.ThrowAsync<NacosConnectionException>(
             () => harness.Client.GetInstancesAsync(Service, ct: TestContext.Current.CancellationToken));
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetInstances_FailoverReappliesTheRequestedClusterAndHealthFilters(bool restart)
+    {
+        string root = TestPaths.CreateScratchDirectory("naming-failover-filters");
+        try
+        {
+            Instance healthy = Host(8080);
+            healthy.ClusterName = "zone-a";
+            Instance unhealthy = Host(8081);
+            unhealthy.ClusterName = "zone-a";
+            unhealthy.Healthy = false;
+            Instance remote = Host(8082);
+            remote.ClusterName = "zone-b";
+            Instance disabled = Host(8083);
+            disabled.ClusterName = "zone-a";
+            disabled.Enabled = false;
+            Instance zeroWeight = Host(8084, weight: 0);
+            zeroWeight.ClusterName = "zone-a";
+            var snapshots = new NacosServiceSnapshotStore(root);
+            using NamingHarness first = new(
+                handler: request => PayloadCodec.ReadTypeName(request) == "ServiceQueryRequest"
+                    ? QueryResponse([healthy, unhealthy, remote, disabled, zeroWeight])
+                    : NamingHarness.Fallback(request),
+                snapshots: snapshots);
+            await first.ConnectAsync(TestContext.Current.CancellationToken);
+            await first.Client.GetInstancesAsync(Service, healthyOnly: false, ct: TestContext.Current.CancellationToken);
+            first.Handler = _ => throw new NacosConnectionException("server is down");
+
+            using NamingHarness? restarted = restart
+                ? new NamingHarness(handler: _ => throw new NacosConnectionException("server is down"), snapshots: snapshots)
+                : null;
+            NacosNamingClient client = restarted?.Client ?? first.Client;
+            if (restarted is not null)
+            {
+                await first.Client.DisposeAsync();
+                await restarted.ConnectAsync(TestContext.Current.CancellationToken);
+            }
+
+            NacosServiceInfo local = await client.GetInstancesAsync(
+                Service, cluster: "zone-a", ct: TestContext.Current.CancellationToken);
+            local.FromLocalCache.ShouldBeTrue();
+            local.Instances.Select(instance => instance.Port).ShouldBe([8080, 8084]);
+            local.Clusters.ShouldBe("zone-a");
+            local.HealthyInstances.Select(instance => instance.Port).ShouldBe([8080]);
+
+            NacosServiceInfo multiple = await client.GetInstancesAsync(
+                Service, cluster: "zone-a,zone-b", healthyOnly: false, ct: TestContext.Current.CancellationToken);
+            multiple.Instances.Select(instance => instance.Port).ShouldBe([8080, 8081, 8082, 8084]);
+
+            NacosServiceInfo unknown = await client.GetInstancesAsync(
+                Service, cluster: "ZONE-A", ct: TestContext.Current.CancellationToken);
+            unknown.Instances.ShouldBeEmpty();
+
+            // Narrowing one failover answer must leave the shared state available to other callers.
+            NacosServiceInfo all = await client.GetInstancesAsync(
+                Service, healthyOnly: false, ct: TestContext.Current.CancellationToken);
+            all.Instances.Select(instance => instance.Port).ShouldBe([8080, 8081, 8082, 8084]);
+        }
+        finally
+        {
+            TestPaths.TryDelete(root);
+        }
     }
 
     [Fact]

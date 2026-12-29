@@ -76,7 +76,7 @@ public sealed record NacosInstance
     /// </summary>
     /// <param name="ipAddress">The instance address.</param>
     /// <param name="port">The instance port.</param>
-    /// <param name="weight">The load-balancing weight.</param>
+    /// <param name="weight">The load-balancing weight. Zero excludes the instance from traffic selection.</param>
     /// <param name="clusterName">The cluster, or <see langword="null"/> to use the default.</param>
     /// <param name="healthy">Whether the instance is healthy.</param>
     /// <param name="enabled">Whether the instance accepts traffic.</param>
@@ -107,10 +107,10 @@ public sealed record NacosInstance
         }
 
         // Non-finite weights cannot be serialized as ordinary JSON numbers or balanced safely.
-        if (!double.IsFinite(weight) || weight <= 0)
+        if (!double.IsFinite(weight) || weight < 0)
         {
             throw new ArgumentOutOfRangeException(
-                nameof(weight), weight, "An instance weight must be finite and greater than zero.");
+                nameof(weight), weight, "An instance weight must be finite and non-negative.");
         }
 
         IpAddress = ipAddress;
@@ -162,10 +162,10 @@ public sealed record NacosInstance
     /// Gets a value indicating whether this instance can receive traffic.
     /// </summary>
     /// <remarks>
-    /// Both flags matter: the server may report an instance as healthy while it is administratively
-    /// disabled, and such an instance must not be selected.
+    /// Healthy, enabled instances with a positive weight can receive traffic. A zero weight keeps
+    /// an instance registered while taking it out of traffic selection.
     /// </remarks>
-    public bool IsSelectable => Healthy && Enabled;
+    public bool IsSelectable => Healthy && Enabled && Weight > 0;
 
     /// <summary>Gets the <c>host:port</c> form of the instance address.</summary>
     public string Endpoint => string.Concat(IpAddress, ":", Port.ToString(System.Globalization.CultureInfo.InvariantCulture));

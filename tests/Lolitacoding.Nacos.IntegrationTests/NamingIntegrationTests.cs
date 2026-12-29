@@ -422,6 +422,65 @@ public sealed class NamingIntegrationTests
             TestContext.Current.CancellationToken);
     }
 
+    [Fact]
+    public async Task Failover_KeepsClusterAndHealthFiltersAndZeroWeightAfterRestart()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        string cacheDirectory = Path.Combine(Path.GetTempPath(), "nacos-naming-filters-" + Guid.NewGuid().ToString("N"));
+        await using NacosContainer container = await NacosContainer.StartAsync(NacosIntegrationImages.V3Image);
+        var options = new NacosOptions
+        {
+            ServerAddresses = [container.HttpAddress],
+            LocalCacheDirectory = cacheDirectory,
+            ConnectionTimeout = TimeSpan.FromSeconds(2),
+            RequestTimeout = TimeSpan.FromSeconds(1),
+            Optional = true,
+        };
+
+        try
+        {
+            await using NacosClient client = NacosClient.Create(options);
+            await client.ConnectAsync(ct);
+            var service = new NacosServiceKey(NacosHttp.UniqueId("naming-filters-it"), "DEFAULT_GROUP");
+            NacosInstance[] instances =
+            [
+                new("10.20.30.81", 8301, clusterName: "zone-a"),
+                new("10.20.30.82", 8302, clusterName: "zone-b"),
+                new("10.20.30.83", 8303, weight: 0, clusterName: "zone-a"),
+            ];
+            await client.Naming.RegisterInstancesAsync(service, instances, ct);
+            NacosServiceInfo remote = await NacosEventually.BecomesAsync(
+                () => client.Naming.GetInstancesAsync(service, healthyOnly: false, ct: ct),
+                result => result.Instances.Count == 3, ct);
+            remote.FromLocalCache.ShouldBeFalse();
+            remote.Instances.Single(instance => instance.Port == 8303).Weight.ShouldBe(0);
+            remote.HealthyInstances.Select(instance => instance.Port).ShouldBe([8301, 8302], ignoreOrder: true);
+
+            await container.StopAsync(ct);
+            NacosServiceInfo memory = await client.Naming.GetInstancesAsync(service, "zone-a", ct: ct);
+            memory.FromLocalCache.ShouldBeTrue();
+            memory.Instances.Select(instance => instance.Port).ShouldBe([8301, 8303], ignoreOrder: true);
+            memory.HealthyInstances.Select(instance => instance.Port).ShouldBe([8301]);
+            await client.DisposeAsync();
+
+            await using NacosClient restarted = NacosClient.Create(options);
+            await restarted.ConnectAsync(ct);
+            NacosServiceInfo disk = await restarted.Naming.GetInstancesAsync(service, "zone-b", ct: ct);
+            disk.FromLocalCache.ShouldBeTrue();
+            disk.Instances.Select(instance => instance.Port).ShouldBe([8302]);
+            NacosServiceInfo zeroWeight = await restarted.Naming.GetInstancesAsync(service, "zone-a", ct: ct);
+            zeroWeight.Instances.Single(instance => instance.Port == 8303).Weight.ShouldBe(0);
+            zeroWeight.HealthyInstances.Select(instance => instance.Port).ShouldBe([8301]);
+        }
+        finally
+        {
+            if (Directory.Exists(cacheDirectory))
+            {
+                Directory.Delete(cacheDirectory, recursive: true);
+            }
+        }
+    }
+
     private static NacosClientFactory CreateClient(NacosContainer container) =>
         NacosClientFactory.Create(
             new NacosOptions

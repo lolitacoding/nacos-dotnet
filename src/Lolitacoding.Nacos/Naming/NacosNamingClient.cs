@@ -403,7 +403,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             if (_cache.TryGetValue(resolved.ToString(), out NacosServiceInfo? cached))
             {
                 NacosNamingLog.ServedFromCache(_logger, resolved.ToString(), ex.Message);
-                return cached with { FromLocalCache = true };
+                return FilterFailoverState(cached, cluster, healthyOnly);
             }
 
             // The in-process cache is empty (typically a fresh process, or a service that was
@@ -412,11 +412,34 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             if (snapshot is not null)
             {
                 NacosNamingLog.ServedFromSnapshot(_logger, resolved.ToString(), ex.Message);
-                return snapshot;
+                return FilterFailoverState(snapshot, cluster, healthyOnly);
             }
 
             throw;
         }
+    }
+
+    /// <summary>Applies the current query's filters to a shared failover state.</summary>
+    /// <param name="info">The state retained by a previous query or push.</param>
+    /// <param name="clusters">The current query's comma-separated cluster filter.</param>
+    /// <param name="healthyOnly">Whether to exclude unhealthy instances.</param>
+    /// <returns>A filtered copy that preserves the shared cache for other callers.</returns>
+    private static NacosServiceInfo FilterFailoverState(
+        NacosServiceInfo info, string? clusters, bool healthyOnly)
+    {
+        if (!string.IsNullOrWhiteSpace(clusters))
+        {
+            info = Select(NacosInstanceSelectors.Clusters(clusters.Split(',')), info.Key, clusters, info);
+        }
+
+        // ServiceQueryRequestHandler excludes disabled instances even for an all-health query.
+        // A cache filled by another query or a subscription may contain a broader instance set.
+        return info with
+        {
+            Instances = [.. info.Instances.Where(instance => instance.Enabled && (!healthyOnly || instance.Healthy))],
+            Clusters = clusters,
+            FromLocalCache = true,
+        };
     }
 
     /// <inheritdoc />
@@ -1249,9 +1272,9 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         new(
             instance.Ip ?? string.Empty,
             instance.Port,
-            // A server that reports a non-positive weight is treated as unweighted rather than
-            // rejected, since a malformed entry must not fail the whole lookup.
-            instance.Weight > 0 ? instance.Weight : 1.0,
+            // Zero keeps the registration visible while excluding it from traffic selection.
+            // Invalid wire weights retain the existing unweighted fallback.
+            double.IsFinite(instance.Weight) && instance.Weight >= 0 ? instance.Weight : 1.0,
             instance.ClusterName,
             instance.Healthy,
             instance.Enabled,

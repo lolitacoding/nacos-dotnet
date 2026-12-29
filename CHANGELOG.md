@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Preserve zero-weight naming instances and exclude them from traffic selection. Apply the current
+  query's cluster, health and enabled filters when serving an in-memory or on-disk failover list.
 - ASP.NET Core applications can use `AddHealthChecks().AddNacosHealthCheck()` to report readiness
   from the shared Config and Naming connections. The sample exposes this check at `/ready`.
 - Add an OpenTelemetry gateway sample that calls the ASP.NET Core API through Nacos, reads live
