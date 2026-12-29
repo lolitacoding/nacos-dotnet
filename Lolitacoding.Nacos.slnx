@@ -14,6 +14,7 @@
     <Project Path="samples/Sample.Aot/Sample.Aot.csproj" />
     <Project Path="samples/Sample.ConfigConsole/Sample.ConfigConsole.csproj" />
     <Project Path="samples/Sample.AspNetCore/Sample.AspNetCore.csproj" />
+    <Project Path="samples/Sample.OpenTelemetry/Sample.OpenTelemetry.csproj" />
     <Project Path="samples/Sample.AIRegistry/Sample.AIRegistry.csproj" />
   </Folder>
 </Solution>

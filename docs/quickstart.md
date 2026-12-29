@@ -335,6 +335,10 @@ Spans: `Nacos.Client.Connect`, `Nacos.Client.Request`. Metrics:
 `nacos.client.requests`, `nacos.client.request.duration`, `nacos.client.reconnects`,
 `nacos.client.pushes`, `nacos.client.connection.state.changes`.
 
+Run the [OpenTelemetry gateway sample](../samples/Sample.OpenTelemetry/README.md) alongside
+`Sample.AspNetCore` to observe configuration reads, live updates, registration and HTTP service
+discovery. It exports to the console and supports an OTLP collector through environment variables.
+
 ## 10. Take a distributed lock
 
 `client.Lock` talks to the Nacos lock service, which is the one Nacos **3.3** introduced: the module a
