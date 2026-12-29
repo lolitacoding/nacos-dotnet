@@ -132,6 +132,37 @@ public sealed class NacosLoadBalancerTests
         random.Calls.ShouldBe(0);
     }
 
+    [Fact]
+    public void WeightedRandom_ZeroWeights_ReturnsNullWithoutDrawingRandomness()
+    {
+        var random = new FixedRandom(0);
+        var strategy = new NacosWeightedRandomLoadBalancer(random);
+        NacosInstance zero = Instance(1, weight: 0);
+
+        zero.IsSelectable.ShouldBeFalse();
+        strategy.Select([zero]).ShouldBeNull();
+        strategy.Select([zero, Instance(2, weight: 0)]).ShouldBeNull();
+        random.Calls.ShouldBe(0);
+    }
+
+    [Theory]
+    [InlineData(0)]
+    [InlineData(0.9999999999999999)]
+    public void WeightedRandom_ZeroWeights_AreExcludedAtBothEndsOfTheRange(double sample)
+    {
+        var strategy = new NacosWeightedRandomLoadBalancer(new FixedRandom(sample));
+        NacosInstance positive = Instance(2);
+        strategy.Select([Instance(1, weight: 0), positive, Instance(3, weight: 0)])
+            .ShouldBeSameAs(positive);
+    }
+
+    [Theory]
+    [InlineData(-1)]
+    [InlineData(double.NaN)]
+    [InlineData(double.PositiveInfinity)]
+    public void Instance_InvalidWeight_IsRejected(double weight) =>
+        Should.Throw<ArgumentOutOfRangeException>(() => Instance(1, weight));
+
     [Theory]
     [InlineData(0, 0)]
     [InlineData(0.24999999999999997, 0)]

@@ -49,8 +49,8 @@
     <MinVerDefaultPreReleaseIdentifiers>preview.0</MinVerDefaultPreReleaseIdentifiers>
   </PropertyGroup>
 
-  <!-- Tests and samples: never packed, never documented, no public-API baseline. -->
-  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests')) Or $(MSBuildProjectName.EndsWith('.IntegrationTests')) Or $(MSBuildProjectName.StartsWith('Sample.'))">
+  <!-- Tests, samples and benchmarks: never packed, never documented, no public-API baseline. -->
+  <PropertyGroup Condition="$(MSBuildProjectName.EndsWith('.Tests')) Or $(MSBuildProjectName.EndsWith('.IntegrationTests')) Or $(MSBuildProjectName.EndsWith('.Benchmarks')) Or $(MSBuildProjectName.StartsWith('Sample.'))">
     <IsPackable>false</IsPackable>
     <GenerateDocumentationFile>false</GenerateDocumentationFile>
     <EnablePublicApiAnalyzers>false</EnablePublicApiAnalyzers>
