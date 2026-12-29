@@ -1,4 +1,7 @@
 <Solution>
+  <Folder Name="/benchmarks/">
+    <Project Path="benchmarks/Lolitacoding.Nacos.Benchmarks/Lolitacoding.Nacos.Benchmarks.csproj" />
+  </Folder>
   <Folder Name="/src/">
     <Project Path="src/Lolitacoding.Nacos/Lolitacoding.Nacos.csproj" />
     <Project Path="src/Lolitacoding.Nacos.Extensions.DependencyInjection/Lolitacoding.Nacos.Extensions.DependencyInjection.csproj" />

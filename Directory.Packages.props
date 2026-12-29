@@ -45,6 +45,10 @@
     <PackageVersion Include="OpenTelemetry.Instrumentation.Http" Version="1.22.0" />
   </ItemGroup>
 
+  <ItemGroup Label="Benchmarking">
+    <PackageVersion Include="BenchmarkDotNet" Version="0.15.8" />
+  </ItemGroup>
+
   <ItemGroup Label="Testing">
     <PackageVersion Include="xunit.v3" Version="4.0.3" />
     <PackageVersion Include="Shouldly" Version="4.3.0" />
