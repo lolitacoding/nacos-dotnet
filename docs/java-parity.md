@@ -6,8 +6,12 @@ slices are cut from; each implemented slice removes a row and is recorded in `PL
 
 ## What was compared
 
-The comparison is surface by surface, against a local checkout of the upstream `nacos-develop`
-branch (see `.gitignore`: it is a reference clone for reading the protocol, not a build dependency):
+The comparison uses a local upstream checkout in `nacos-develop/`, pinned for the 2026-12-29
+review to commit `9a5c29a48f453630e6e49aa8223551a423220f00` (2026-11-26). Its
+`develop` branch includes changes beyond the released server images. Source review and the
+container versions used by integration tests are recorded independently.
+
+[Upstream reference commit](https://github.com/alibaba/nacos/tree/9a5c29a48f453630e6e49aa8223551a423220f00)
 
 | Java module | What it contributes |
 | --- | --- |
@@ -25,6 +29,52 @@ spelling. Java names are quoted verbatim here and in the source comments.
 The scope is deliberately **Nacos 3.x runtime client behaviour**. Anything that only exists to
 administer a server, to render the console, or to integrate with Spring or the JVM is listed at
 the bottom with the reason it is not implemented here.
+
+## 2026-12 runtime review
+
+The review revisited the following entry points and implementation paths at the pinned commit.
+
+| Area | Java paths below the repository root | .NET paths below `src/Lolitacoding.Nacos/` | Result |
+| --- | --- | --- | --- |
+| Configuration read, conditional read, CAS, remove | `api/.../config/ConfigService.java`, `client/.../config/NacosConfigService.java`, `client/.../config/impl/ClientWorker.java` | `Config/INacosConfigClient.cs`, `Config/NacosConfigClient.cs` | Runtime requests covered. Conditional reads require a restorable content/hash pair. Publish failures surface through .NET exceptions. |
+| Exact listeners and fuzzy watches | `client/.../config/impl/ClientWorker.java`, `client/.../config/impl/ConfigFuzzyWatchGroupKeyHolder.java` | `Config/NacosConfigClient.cs` | Listener replay and fuzzy set synchronization covered. The .NET enumeration delivers the initial value and buffers changes. |
+| Queries and traffic selection | `client/.../naming/NacosNamingService.java`, `naming/.../utils/ServiceUtil.java` | `Naming/NacosNamingClient.cs`, `Naming/NacosServiceKey.cs`, `Naming/INacosLoadBalancer.cs` | Fixed query filtering during failover and zero-weight traffic selection. |
+| Registration and subscription recovery | `client/.../naming/remote/gprc/redo/NamingGrpcRedoService.java` | `Naming/NacosNamingClient.cs` | Registration intent and subscription replay covered. Initial subscription failure and background redo retain the documented .NET semantics. |
+| Lock operations | `api/.../lock/LockService.java` | `Locking/INacosLockClient.cs` | Acquire, release and renew covered, with .NET lease and cancellation APIs. |
+| AI runtime resources | `api/.../ai/*Service.java`, `client/.../ai/NacosAiService.java` | `AI/INacosAIClient.cs` | Resource registries covered. Public RAD capability evidence remains an open diagnostic gap, P3-24. |
+
+Two Naming defects were confirmed with focused regression cases and corrected for the next release.
+The fallback path now reapplies the requested comma-separated cluster filter, `healthyOnly` and
+the server query's enabled-instance rule to both memory and disk state. The filtered result is a
+copy, so other callers retain the shared state. A cache created by a narrower query still contains
+only the instances it observed.
+
+Zero-weight registrations now keep their weight through query materialization and snapshot
+round-trips. `IsSelectable` and `HealthyInstances` exclude them, and weighted random returns
+`null` when all candidates have zero weight. Healthy zero-weight instances remain visible in raw
+query results. A real-server test checks remote results, an outage, and a fresh client restoring
+the disk snapshot. Unit cases also cover unhealthy and disabled instances, multiple clusters,
+ordinal cluster matching, and unchanged shared cache state after a filtered read.
+
+The six-hour `0.1.0` run checked one cluster with positive-weight instances. These additional cases
+extend that validation. The reproducible performance runner records the cost of explicit remote
+queries alongside snapshot and conditional-read paths.
+
+[Benchmark commands](../benchmarks/README.md)
+
+### P3-24 RAD discovery capability evidence
+
+Java exposes `AiService.getAgentDiscoveryCapability()` and implements it through
+`AgentCapabilityResolver.getDiscoveryCapability()`. The answer is `SUPPORTED`, `NOT_SUPPORTED`
+or `UNKNOWN` for the observed target and effective transport. A cold HTTP lookup may contact
+several addresses. Transport errors propagate, and the query itself keeps the selected A2A route.
+
+The .NET API currently exposes the legacy `AgentCard` and RAD `Agent` registries separately. It
+has internal transport negotiation but lacks this public diagnostic query. Track it as a P3
+follow-up. Applications can use the explicit registry operations and handle their errors with
+the existing API.
+
+[Java capability implementation](https://github.com/alibaba/nacos/blob/9a5c29a48f453630e6e49aa8223551a423220f00/client/src/main/java/com/alibaba/nacos/client/ai/remote/AgentCapabilityResolver.java)
 
 ## Ranked gaps
 
@@ -696,6 +746,22 @@ what the server says.
 These are not gaps. Each is either an addition with no Java counterpart or a place where this
 client deliberately behaves differently.
 
+- **Explicit naming queries.** Java's common `getAllInstances` and selection overloads subscribe
+  by default and can read the subscribed in-memory view. `GetInstancesAsync` issues a remote
+  `ServiceQueryRequest` on each call and uses its local state after a connection failure or
+  timeout. Applications that need a push-maintained view enumerate `SubscribeAsync`. Performance
+  comparisons must use the corresponding Java `subscribe=false` query path.
+- **Explicit conditional configuration reads.** Java's `getConfig(GetConfigRequest)` resolves
+  a held representation even when the request omits an explicit MD5. The .NET API opts into
+  that path through `GetConfigConditionalAsync`. Ordinary `GetConfigAsync` requests the content.
+  A conditional .NET read with snapshots disabled falls back to an unconditional request.
+- **Write outcomes.** Java's request-object publish returns a `PublishConfigResult` containing
+  success, MD5 or failure details. `PublishConfigAsync` completes on acknowledgement and throws
+  `NacosException` for failure. Callers retain a read result's `Md5` for CAS publishing and choose
+  how to reconcile a write whose acknowledgement was lost.
+- **Configuration listener delivery.** `ListenAsync` includes an initial value and uses a
+  bounded 16-element channel with oldest-value eviction when a consumer falls behind. Changes
+  represent configuration state, and a slow consumer can skip intermediate versions.
 - **The origin of a subscription element.** Java delivers the initial state, the subscription
   response's state, a reconnect replay and a server push through one listener and exposes no public
   marker of which is which. This client's subscription is an `IAsyncEnumerable` whose first element

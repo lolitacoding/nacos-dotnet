@@ -390,6 +390,7 @@ live configuration, Nacos service discovery, readiness checks and console or OTL
 - [FAQ](docs/faq.md)
 - [Protocol notes](docs/protocol-notes.md) — upstream references for every protocol detail.
 - [Java SDK parity](docs/java-parity.md) — what the official client has, what this one does, and why.
+- [Performance](docs/performance.md) — repeatable load-balancer and real-server benchmarks.
 - [Releasing](docs/releasing.md) — the tag format, the gates, and how a package reaches nuget.org.
 
 ## Website

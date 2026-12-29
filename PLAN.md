@@ -161,7 +161,9 @@ INacosClientFactory / NacosClient
 - [x] ASP.NET Core 就绪检查。通过 `AddHealthChecks().AddNacosHealthCheck()` 读取共享 Config、Naming 连接的本地状态，支持自定义名称、失败状态和标签。示例在 `/ready` 暴露就绪状态，`/health` 用于存活检查。单元测试覆盖双连接状态组合、恢复和 DI 复用，真实 Nacos 3.3.0 节点重启时 `/ready` 依次返回 200、503、200。
 - [x] 增加 OpenTelemetry 示例。`samples/Sample.OpenTelemetry` 同时订阅 Nacos、ASP.NET Core 和 HttpClient 遥测，默认输出控制台，每 10 秒导出指标，并可通过标准环境变量启用 OTLP。真实 Nacos 3.3.0 与 OpenTelemetry Collector 0.167.0 已验证配置读取、注册、首次寻址、配置推送和重连的链路及指标导出。
 - [x] 串联配置热更新、服务注册发现与就绪检查。OpenTelemetry 网关通过 `http+nacos://sample-api` 调用现有 API 示例，两个进程分别监听自己的配置。运行说明包含双服务启动、配置修改和独立 Aspire Nacos 指南。真实验证覆盖三轮配置更新、远端读取、服务端重启后的重新注册和监听恢复，两个服务的 `/ready` 均经历 200、503、200，进程退出后两个实例均注销。Release 构建零警告零错误，1,099 个单元测试通过。
-- [ ] 复核 Java SDK 差异，补充主要调用路径的性能基准。
+- [x] 复核 Java SDK 差异，补充主要调用路径的性能基准。2026-12-29 固定上游参考提交 `9a5c29a4`，核对 Config、Naming、Lock 和 AI 运行时接口，补充显式查询、条件读取、监听缓冲和写入结果的语义差异。发现并修复 Naming 断线回退遗漏集群/健康/启用过滤，以及零权重实例被转换为权重 1 的问题，1,108 项单元测试和真实 Nacos 3.3.0 的断线、重启恢复回归通过。新增仓库内可运行基准，完成 9 组负载均衡测量和 12 组真实服务端测量，记录命令、环境、原始结果、吞吐及延迟分位数，详见 [兼容性复核](docs/java-parity.md#2026-12-runtime-review) 和 [性能基线](docs/performance.md)。
+- [ ] 基于上述修复及已合并功能发布 `0.2.0` 预览版，完成官方源消费端验证后推进正式版。
+- [ ] 后续补充 Java `AiService.getAgentDiscoveryCapability()` 对应的公共诊断能力，详见兼容性文档 P3-24。
 
 ### 后续（v1 之后）
 - 在真实阿里云 MSE 环境验证 RAM 签名。
