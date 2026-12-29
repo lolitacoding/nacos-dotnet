@@ -762,6 +762,10 @@ client deliberately behaves differently.
 - **Configuration listener delivery.** `ListenAsync` includes an initial value and uses a
   bounded 16-element channel with oldest-value eviction when a consumer falls behind. Changes
   represent configuration state, and a slow consumer can skip intermediate versions.
+- **Explicit agent registry entry points.** The reviewed Java client routes its A2A agent-card
+  operations through the capability resolver to the legacy registry or RAD. The .NET client exposes
+  the legacy gRPC contract through `AgentCard` and RAD discovery through `Agent`, where
+  `AgentTransportMode` selects gRPC or HTTP. Applications choose the registry through that API.
 - **The origin of a subscription element.** Java delivers the initial state, the subscription
   response's state, a reconnect replay and a server push through one listener and exposes no public
   marker of which is which. This client's subscription is an `IAsyncEnumerable` whose first element

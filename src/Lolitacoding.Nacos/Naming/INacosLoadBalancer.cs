@@ -72,6 +72,8 @@ public sealed class NacosRoundRobinLoadBalancer : INacosLoadBalancer
 /// <para>
 /// Weighted selection is what makes a Nacos weight meaningful: an instance registered with weight
 /// two should receive roughly twice the traffic of one registered with weight one.
+/// Zero-weight instances are skipped. Selection returns <see langword="null"/> when every
+/// candidate has zero weight.
 /// </para>
 /// <para>
 /// The random source is injectable so a test can make the choice deterministic instead of

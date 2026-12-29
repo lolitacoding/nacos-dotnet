@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.2.0-preview.1 · 2026-12-29
 
 - Preserve zero-weight naming instances and exclude them from traffic selection. Apply the current
   query's cluster, health and enabled filters when serving an in-memory or on-disk failover list.

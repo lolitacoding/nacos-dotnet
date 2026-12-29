@@ -15,10 +15,11 @@ Tags are `v<semver>`, and the version of a package is the tag without the `v`:
 | a commit after `v0.1.0-preview.1` | `0.1.0-preview.1.<height>` |
 | `v0.1.0` on the commit | `0.1.0` |
 | a commit after `v0.1.0` | `0.1.1-preview.0.<height>` |
+| `v0.2.0-preview.1` on the commit | `0.2.0-preview.1` |
 
 `<height>` is the number of commits since the tag, so every push produces a version that is ordered
-and unique even before the next tag exists. `MinVerMinimumMajorMinor` pins the `0.1` line until a
-`v1.0.0` tag says otherwise.
+and unique even before the next tag exists. `MinVerMinimumMajorMinor` supplies the initial
+`0.1` floor. A later tag such as `v0.2.0-preview.1` establishes that version directly.
 
 ## What a tag runs
 
