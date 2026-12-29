@@ -378,6 +378,9 @@ builder.Services.AddOpenTelemetry()
     .WithMetrics(metrics => metrics.AddMeter(NacosDiagnostics.MeterName));
 ```
 
+The [OpenTelemetry sample](samples/Sample.OpenTelemetry/README.md) runs a gateway and API with
+live configuration, Nacos service discovery, readiness checks and console or OTLP export.
+
 ## Documentation
 
 - [Quick start](docs/quickstart.md)

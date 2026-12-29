@@ -4,6 +4,8 @@
 
 - ASP.NET Core applications can use `AddHealthChecks().AddNacosHealthCheck()` to report readiness
   from the shared Config and Naming connections. The sample exposes this check at `/ready`.
+- Add an OpenTelemetry gateway sample that calls the ASP.NET Core API through Nacos, reads live
+  configuration and exports traces and metrics to the console and an optional OTLP collector.
 
 ## [0.1.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.1.0) · 2026-12-25
 
