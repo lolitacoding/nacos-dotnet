@@ -32,6 +32,7 @@ All gates, then the push:
 | Integration tests (five jobs) | the base suite on 3.0.2, 3.2.4 and 3.3.0, the AI registry on 3.2.4, the agent registry and lock service on 3.3.0 |
 | Pack and validate | exactly five `.nupkg` and five `.snupkg`, each with its `lib/net11.0` assembly, README and nuspec |
 | Publish | downloads that artifact, signs in through nuget.org with the GitHub OIDC token and pushes it; it never re-packs |
+| GitHub Release | publishes the matching changelog entry after the NuGet push, marks preview tags as prereleases and preserves an existing release on rerun |
 
 The publish job needs all of the above. It also requires the repository variable
 `NUGET_PUBLISH_ENABLED` to be `true`; while it is unset or `false` the job is skipped and a tag is a
@@ -88,7 +89,7 @@ Rotate the key before it expires. This is otherwise the same path: the tag, the 
    `git push origin v0.1.0`.
 4. Check the tag workflow, including Publish, and the version of all five packages.
 5. Verify the five package pages on nuget.org and restore their exact versions in a clean consumer
-   project using only nuget.org. Create the GitHub release from the tag using the matching
+   project using only nuget.org. Check that the GitHub Release job published the matching
    [changelog](../CHANGELOG.md) entry.
 6. Check the [Pages workflow](../.github/workflows/pages.yml) and the published install command.
    Pages waits for all five stable packages to appear on NuGet. If indexing takes longer than

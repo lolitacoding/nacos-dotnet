@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.2.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.2.0) · 2026-12-29
+
+This release targets **.NET 11** and **Nacos 3.x**.
+
+```sh
+dotnet add package Lolitacoding.Nacos --version 0.2.0
+```
+
+- Preserve zero-weight naming instances and exclude them from traffic selection. Apply the current
+  query's cluster, health and enabled filters when serving an in-memory or on-disk failover list.
+- Add `AddHealthChecks().AddNacosHealthCheck()` for ASP.NET Core readiness, with the approved
+  public API included in the shipped baseline.
+- Add an OpenTelemetry gateway sample covering service discovery, live configuration, traces
+  and metrics through the console and an optional OTLP collector.
+- Add reproducible load-balancer and real-server performance benchmarks and document the Java
+  SDK compatibility review, including the remaining RAD capability diagnostic gap.
+
 ## 0.2.0-preview.1 · 2026-12-29
 
 - Preserve zero-weight naming instances and exclude them from traffic selection. Apply the current
