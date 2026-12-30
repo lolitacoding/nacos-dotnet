@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Lolitacoding.Nacos · .NET 11 的 Nacos 3 客户端</title>
-<meta name="description" content="Lolitacoding.Nacos 0.1.0 已在 NuGet 发布。为 .NET 11 应用接入 Nacos 3.x，支持配置热更新、服务发现、分布式锁、AI 注册中心和 Native AOT。">
+<meta name="description" content="Lolitacoding.Nacos 0.2.0 已在 NuGet 发布。为 .NET 11 应用接入 Nacos 3.x，支持配置热更新、服务发现、就绪检查、分布式锁、AI 注册中心和 Native AOT。">
 <meta name="theme-color" content="#ffffff">
 <meta name="color-scheme" content="light dark">
 <link rel="canonical" href="https://lolitacoding.github.io/nacos-dotnet/">
@@ -16,7 +16,7 @@
 <meta property="og:description" content="只面向 .NET 11 与 Nacos 3.x 的客户端 SDK：配置中心、服务发现、分布式锁、AI 注册中心。">
 <meta property="og:url" content="https://lolitacoding.github.io/nacos-dotnet/">
 <meta name="twitter:card" content="summary">
-<link rel="stylesheet" href="assets/styles.css?v=0.1.0">
+<link rel="stylesheet" href="assets/styles.css?v=0.2.0">
 <script>
   document.documentElement.classList.replace('no-js', 'js');
   try {
@@ -30,7 +30,7 @@
   "@context": "https://schema.org",
   "@type": "SoftwareApplication",
   "name": "Lolitacoding.Nacos",
-  "softwareVersion": "0.1.0",
+  "softwareVersion": "0.2.0",
   "applicationCategory": "DeveloperApplication",
   "operatingSystem": "Windows, Linux, macOS",
   "description": ".NET 11 client SDK for Nacos 3.x: configuration, service discovery, distributed locking and the AI registry.",
@@ -73,8 +73,8 @@
   <section class="hero" id="top">
     <div class="wrap hero-inner">
       <div class="hero-copy">
-        <a class="release" href="https://www.nuget.org/packages/Lolitacoding.Nacos/0.1.0">
-          <span>v0.1.0</span> 正式版已发布 <span aria-hidden="true">→</span>
+        <a class="release" href="https://www.nuget.org/packages/Lolitacoding.Nacos/0.2.0">
+          <span>v0.2.0</span> 正式版已发布 <span aria-hidden="true">→</span>
         </a>
         <h1>为 .NET 11 打造的<br><em>Nacos 3</em> 客户端</h1>
         <p>在 .NET 应用中接入配置中心、服务注册与发现、分布式锁和 AI 注册中心，支持 ASP.NET Core 与 Native AOT。</p>
@@ -85,7 +85,7 @@
             查看文档
           </a>
         </div>
-        <div class="install"><code>dotnet add package Lolitacoding.Nacos --version 0.1.0</code></div>
+        <div class="install"><code>dotnet add package Lolitacoding.Nacos --version 0.2.0</code></div>
       </div>
       <img class="network" src="assets/network.webp" width="1320" height="1020" alt="" fetchpriority="high">
     </div>
@@ -100,7 +100,7 @@
     <article>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="9" y="2" width="6" height="6" rx="1.5"/><rect x="2" y="16" width="6" height="6" rx="1.5"/><rect x="16" y="16" width="6" height="6" rx="1.5"/><path d="M12 8v4M5 16v-4h14v4"/></svg>
       <h2>服务注册与发现</h2>
-      <p>自动注册 ASP.NET Core 实例，让 HttpClient 按服务名发起请求。</p>
+      <p>自动注册 ASP.NET Core 实例，按服务名调用，并通过就绪检查反映连接状态。</p>
     </article>
     <article>
       <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="10" width="16" height="12" rx="3"/><path d="M7 10V7a5 5 0 0 1 10 0v3m-5 5v2"/></svg>
@@ -125,7 +125,7 @@
         <li>
           <h3>安装核心包</h3>
           <p>在 .NET 11 控制台项目目录执行安装命令。</p>
-          <div class="install"><code>dotnet add package Lolitacoding.Nacos --version 0.1.0</code></div>
+          <div class="install"><code>dotnet add package Lolitacoding.Nacos --version 0.2.0</code></div>
         </li>
         <li>
           <h3>读取配置</h3>
@@ -318,7 +318,7 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
   <section class="section" id="packages">
     <div class="wrap">
       <h2>NuGet 包</h2>
-      <p>五个包均已发布 0.1.0 正式版。选择包名查看安装命令和依赖项。Aspire 集成由 <a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">独立仓库</a> 提供。</p>
+      <p>五个包均已发布 0.2.0 正式版。选择包名查看安装命令和依赖项。Aspire 集成由 <a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">独立仓库</a> 提供。</p>
       <div class="table-wrap">
         <table class="packages">
           <caption class="sr-only">NuGet 包列表</caption>
@@ -328,24 +328,24 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
           </thead>
           <tbody>
             <tr>
-              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos/0.1.0"><code>Lolitacoding.Nacos</code></a><span class="pkg-note">核心</span></th>
+              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos/0.2.0"><code>Lolitacoding.Nacos</code></a><span class="pkg-note">核心</span></th>
               <td>协议、传输、Config / Naming / Lock / AI 客户端。</td>
             </tr>
             <tr>
-              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.DependencyInjection/0.1.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>DependencyInjection</code></a></th>
+              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.DependencyInjection/0.2.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>DependencyInjection</code></a></th>
               <td><code>AddNacos(...)</code>、选项绑定与校验、生命周期管理。</td>
             </tr>
             <tr>
-              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.Configuration/0.1.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>Configuration</code></a></th>
+              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.Configuration/0.2.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>Configuration</code></a></th>
               <td><code>AddNacosConfiguration(...)</code> 配置提供程序，带变更令牌与热更新。</td>
             </tr>
             <tr>
-              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.ServiceDiscovery/0.1.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>ServiceDiscovery</code></a></th>
+              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.ServiceDiscovery/0.2.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>ServiceDiscovery</code></a></th>
               <td>接进 <code>Microsoft.Extensions.ServiceDiscovery</code>，用 <code>http+nacos://order-service</code> 寻址。</td>
             </tr>
             <tr>
-              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.AspNetCore/0.1.0"><code>Lolitacoding.Nacos.AspNetCore</code></a></th>
-              <td>ASP.NET Core 应用启动时注册实例、停止时注销。</td>
+              <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.AspNetCore/0.2.0"><code>Lolitacoding.Nacos.AspNetCore</code></a></th>
+              <td>ASP.NET Core 实例自动注册与注销，使用 <code>AddNacosHealthCheck()</code> 检查连接就绪状态。</td>
             </tr>
           </tbody>
         </table>
@@ -381,6 +381,9 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
     <ul class="doc-list">
       <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/quickstart.md">快速开始<span>配置、服务发现、分布式锁与 AI</span></a></li>
       <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/configuration.md">配置参考<span>每一个选项与默认值</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/samples/Sample.OpenTelemetry/README.md">OpenTelemetry 示例<span>双服务调用、热更新、链路与指标</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/performance.md">性能基线<span>负载均衡、真实服务端测量与复现命令</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/java-parity.md">Java SDK 兼容性<span>接口覆盖、语义差异与后续事项</span></a></li>
       <li><a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">Aspire 编排<span>AppHost 与客户端两侧</span></a></li>
       <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-from-nacos-sdk-csharp.md">从 nacos-sdk-csharp 迁移<span>API 对照表</span></a></li>
       <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/faq.md">FAQ<span>版本、失败与边界情况</span></a></li>
@@ -404,6 +407,6 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
   </div>
 </footer>
 
-<script src="assets/main.js?v=0.1.0" defer></script>
+<script src="assets/main.js?v=0.2.0" defer></script>
 </body>
 </html>
