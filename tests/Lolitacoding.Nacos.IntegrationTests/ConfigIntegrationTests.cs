@@ -2,9 +2,13 @@ using System.Text.Json;
 using Lolitacoding.Nacos.Client;
 using Lolitacoding.Nacos.Config;
 using Lolitacoding.Nacos.Extensions.Configuration;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Primitives;
 
 namespace Lolitacoding.Nacos.IntegrationTests;
 
@@ -55,38 +59,91 @@ public sealed class ConfigIntegrationTests
     }
 
     [Fact]
-    public async Task ConfigurationReload_ReplacesTheOldListenerAndContinuesReceivingChanges()
+    public async Task ConfigurationReload_ReplacesOnlySuccessfulCandidatesAndKeepsHostIndependent()
     {
         CancellationToken ct = TestContext.Current.CancellationToken;
         await using NacosContainer container = await NacosContainer.StartAsync(NacosIntegrationImages.V3Image);
-        await using NacosClientFactory client = CreateClient(container);
-        await client.ConnectAsync(ct);
+        HostApplicationBuilder hostBuilder = Host.CreateApplicationBuilder();
+        hostBuilder.Services.AddNacos(options => options.ServerAddresses = [container.HttpAddress]);
+        using IHost host = hostBuilder.Build();
+        await host.StartAsync(ct);
+        NacosClient client = host.Services.GetRequiredService<NacosClient>();
+        client.GetServerStatus(NacosModules.Config).ShouldBe(NacosServerStatus.Down);
         var key = new NacosConfigKey(NacosHttp.UniqueId("config-provider-it") + ".json", "DEFAULT_GROUP");
         await client.Config.PublishConfigAsync(key, "{\"version\":1}", "json", ct: ct);
         await NacosEventually.BecomesAsync(() => client.Config.GetConfigAsync(key, ct), result => result.Exists, ct);
 
         using var log = new CapturingLoggerFactory();
+        var bootstrap = new NacosOptions { ServerAddresses = [container.HttpAddress] };
+        var dataIds = new List<string> { key.DataId };
         IConfigurationRoot root = new ConfigurationBuilder().AddNacosConfiguration(options =>
         {
-            options.ServerAddresses = [container.HttpAddress];
-            options.DataIds = [key.DataId];
+            options.Client = bootstrap;
+            options.DataIds = dataIds;
             options.LoggerFactory = log;
         }).Build();
 
         using ((IDisposable)root)
         {
             root["version"].ShouldBe("1");
-            root.Reload();
-            log.Events.Count(id => id == 4024).ShouldBe(1, "the previous listener must be removed during reload");
+            log.Connections.ShouldBe(1, "bootstrap activates Config only");
 
-            var updated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-            using var registration = root.GetReloadToken().RegisterChangeCallback(_ => updated.TrySetResult(), null);
-            await client.Config.PublishConfigAsync(key, "{\"version\":2}", "json", ct: ct);
-            await updated.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            // Fail a replacement without interrupting the old client's connection to the server.
+            bootstrap.ServerAddresses = ["http://127.0.0.1:1"];
+            bootstrap.Optional = true;
+            bootstrap.Namespace = "replacement";
+            dataIds[0] = "replacement.json";
+            var token = root.GetReloadToken();
+            Should.Throw<NacosConnectionException>(root.Reload);
+            token.HasChanged.ShouldBeFalse();
+            root["version"].ShouldBe("1");
+            log.Events.ShouldNotContain(4024);
+            await PublishAndWaitAsync("2");
+            log.Events.Count(id => id == 4023).ShouldBe(1, "a push must reuse the original listener");
+
+            bootstrap.ServerAddresses = [container.HttpAddress];
+            bootstrap.Optional = false;
+            bootstrap.Namespace = NacosConstants.DefaultNamespace;
+            dataIds[0] = key.DataId;
+            int reloads = 0;
+            using (ChangeToken.OnChange(root.GetReloadToken, () => Interlocked.Increment(ref reloads)))
+            {
+                root.Reload();
+            }
+
+            reloads.ShouldBe(1);
             root["version"].ShouldBe("2");
+            log.Connections.ShouldBe(2);
+            log.Events.Count(id => id == 4024).ShouldBe(1, "the previous listener must be removed during reload");
+            await PublishAndWaitAsync("3");
+            log.Connections.ShouldBe(2, "a push must reuse the replacement connection");
+
+            // An explicit reload from a push callback retires the very client delivering it.
+            var reloaded = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = root.GetReloadToken().RegisterChangeCallback(_ =>
+            {
+                root.Reload();
+                reloaded.TrySetResult();
+            }, null);
+            await client.Config.PublishConfigAsync(key, "{\"version\":4}", "json", ct: ct);
+            await reloaded.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            root["version"].ShouldBe("4");
+            log.Connections.ShouldBe(3);
         }
 
-        log.Events.Count(id => id == 4024).ShouldBe(2, "disposal must remove the replacement listener");
+        log.Events.Count(id => id == 4024).ShouldBe(3, "disposal must remove the replacement listener");
+        client.GetServerStatus(NacosModules.Config).ShouldBe(NacosServerStatus.Up);
+        client.GetServerStatus(NacosModules.Naming).ShouldBe(NacosServerStatus.Down);
+        await host.StopAsync(ct);
+
+        async Task PublishAndWaitAsync(string version)
+        {
+            var updated = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            using var registration = root.GetReloadToken().RegisterChangeCallback(_ => updated.TrySetResult(), null);
+            await client.Config.PublishConfigAsync(key, $"{{\"version\":{version}}}", "json", ct: ct);
+            await updated.Task.WaitAsync(TimeSpan.FromSeconds(30), ct);
+            root["version"].ShouldBe(version);
+        }
     }
 
     [Fact]
@@ -723,6 +780,9 @@ public sealed class ConfigIntegrationTests
     {
         private readonly List<int> _events = [];
         private readonly Lock _gate = new();
+        private int _connections;
+
+        public int Connections => Volatile.Read(ref _connections);
 
         /// <summary>Gets a snapshot of the recorded event ids.</summary>
         public IReadOnlyList<int> Events
@@ -769,8 +829,15 @@ public sealed class ConfigIntegrationTests
                 EventId eventId,
                 TState state,
                 Exception? exception,
-                Func<TState, Exception?, string> formatter) =>
+                Func<TState, Exception?, string> formatter)
+            {
                 owner.Record(eventId.Id);
+                if (eventId.Id == 1002 && state is IEnumerable<KeyValuePair<string, object?>> fields
+                    && fields.Contains(new KeyValuePair<string, object?>("Current", "Connected")))
+                {
+                    Interlocked.Increment(ref owner._connections);
+                }
+            }
         }
     }
 }

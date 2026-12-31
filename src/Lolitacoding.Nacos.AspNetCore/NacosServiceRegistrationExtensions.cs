@@ -10,9 +10,8 @@ namespace Lolitacoding.Nacos.AspNetCore;
 /// Registers automatic Nacos service registration with a dependency injection container.
 /// </summary>
 /// <remarks>
-/// Registration is driven by a hosted service rather than by middleware, because the instance must
-/// exist before the server accepts traffic and must be removed during graceful shutdown — two
-/// moments that middleware, which only runs when a request is in flight, cannot observe.
+/// Host startup preconnects Naming. Once the Web server is listening, the hosted service
+/// registers its bound address and deregisters it during graceful shutdown.
 /// </remarks>
 public static class NacosServiceRegistrationExtensions
 {
@@ -40,9 +39,8 @@ public static class NacosServiceRegistrationExtensions
     /// <returns>The service collection, so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <remarks>
-    /// This overload also ensures the Nacos clients are registered, so an application that only
-    /// registers instances does not have to call <c>AddNacos</c> as well. If it does, that call
-    /// keeps its own options and this one adds nothing.
+    /// This overload registers the shared Nacos client and preconnects Naming. Use
+    /// <c>AddNacos</c> or another options source to configure the server.
     /// </remarks>
     public static IServiceCollection AddNacosServiceRegistration(
         this IServiceCollection services,
@@ -77,9 +75,7 @@ public static class NacosServiceRegistrationExtensions
                 IValidateOptions<NacosServiceRegistrationOptions>,
                 NacosServiceRegistrationOptionsValidator>());
 
-        // The hosted service needs the shared client; registering the core graph here means the
-        // two calls are order-independent and safe to make together.
-        services.AddNacos();
+        services.AddNacosHostedService(NacosModules.Naming);
 
         services.TryAddEnumerable(
             ServiceDescriptor.Singleton<IHostedService, NacosServiceRegistrationHostedService>());

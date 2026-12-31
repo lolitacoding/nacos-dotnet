@@ -3,13 +3,13 @@ using Lolitacoding.Nacos.Extensions.Configuration;
 using Lolitacoding.Nacos.Extensions.DependencyInjection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Primitives;
 
-// Demonstrates the two ways to consume Nacos configuration from a console application:
-// injecting a bound options object, and reading a raw value through the config provider
-// with live reload.
+// The Worker publishes its host client's status to the log. The configuration provider
+// owns a separate Config connection and signals reloads through IConfiguration.
 
 HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 
@@ -22,7 +22,11 @@ builder.Services.AddNacos(options =>
     options.ServerAddresses = [serverAddress];
     options.Namespace = "public";
     options.LocalCacheDirectory = Path.Combine(AppContext.BaseDirectory, "nacos-cache");
+    options.Optional = true;
 });
+builder.Services.AddNacosHostedService(NacosModules.Config);
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Config);
+builder.Services.AddSingleton<IHealthCheckPublisher, StatusPublisher>();
 
 // 2. Layer Nacos configuration on top of the local configuration sources.
 //    Values published to Nacos override appsettings.json, and changes trigger
@@ -30,11 +34,11 @@ builder.Services.AddNacos(options =>
 //    overload connects the source's diagnostics to the host's logging.
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = [serverAddress];
-    options.Namespace = "public";
+    options.Client.ServerAddresses = [serverAddress];
+    options.Client.Namespace = "public";
     options.DataIds = [dataId];
     // Keep the application usable when the Nacos server is unreachable at startup.
-    options.Optional = true;
+    options.Client.Optional = true;
 });
 
 using IHost host = builder.Build();
@@ -46,8 +50,22 @@ logger.LogInformation("Watching Nacos dataId '{DataId}' on {Server}.", dataId, s
 logger.LogInformation("Current value: {Value}", configuration[dataId] ?? configuration["App:Greeting"] ?? "(none)");
 
 // Reload tokens fire whenever the underlying Nacos configuration changes.
-ChangeToken.OnChange(
+using IDisposable reload = ChangeToken.OnChange(
     configuration.GetReloadToken,
     () => logger.LogInformation("Configuration reloaded. Greeting = {Greeting}", configuration["App:Greeting"]));
 
 await host.RunAsync();
+
+internal sealed class StatusPublisher(ILogger<StatusPublisher> logger) : IHealthCheckPublisher
+{
+    public Task PublishAsync(HealthReport report, CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        foreach ((string name, HealthReportEntry entry) in report.Entries)
+        {
+            logger.LogInformation("Health check {Name} reported {Status}. {Detail}", name, entry.Status, entry.Description);
+        }
+
+        return Task.CompletedTask;
+    }
+}

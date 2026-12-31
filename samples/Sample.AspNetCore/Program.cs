@@ -1,3 +1,4 @@
+using Lolitacoding.Nacos;
 using Lolitacoding.Nacos.AspNetCore;
 using Lolitacoding.Nacos.Extensions.Configuration;
 using Lolitacoding.Nacos.Extensions.DependencyInjection;
@@ -26,10 +27,10 @@ builder.Services.AddNacos(options =>
 //    extra wiring.
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = [serverAddress];
-    options.Namespace = "public";
+    options.Client.ServerAddresses = [serverAddress];
+    options.Client.Namespace = "public";
     options.DataIds = ["sample-api.json"];
-    options.Optional = true;
+    options.Client.Optional = true;
 });
 
 // 3. Register this process as a Nacos instance for the lifetime of the application.
@@ -42,7 +43,8 @@ builder.Services.AddNacosServiceRegistration(options =>
     // options.Port = 8080;
 });
 
-builder.Services.AddHealthChecks().AddNacosHealthCheck();
+// Web registration requests Naming at startup. Readiness observes that connection.
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
 
 WebApplication app = builder.Build();
 

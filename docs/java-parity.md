@@ -412,8 +412,9 @@ implementation is `EndpointServerListProvider`.
   verbatim afterwards. This is the shape the Java client requests.
 - **Precedence**: an endpoint replaces the configured addresses rather than adding to them; setting
   both logs event 1008 and the endpoint wins, and the addresses are not parsed at all, so a stale
-  entry cannot stop a client that will never dial it. Client creation never blocks on the endpoint:
-  the list starts empty and the connections wait for it for up to `ConnectionTimeout`.
+  entry cannot stop a client that will never dial it. The list starts empty. Its first consumer,
+  including an explicit preconnection or an HTTP AI request, starts the provider. A connection
+  waits for the list for up to `ConnectionTimeout`.
 - **Seeding**: five attempts, the nth followed by a delay of `n * 100 ms`. Java throws when all
   five fail; here event 1007 is logged and the poll loop keeps trying, so a client whose address
   server is slower than its own startup recovers instead of failing forever. The connection that
@@ -638,7 +639,7 @@ key the snapshot store holds. Both report `content:md5`, the same shape Java use
 
 One part of the Java behaviour cannot be copied as-is. The server asks every connection it holds for
 the IP and fails the whole admin call if one stays silent for a second, and this client opens a
-separate connection per module. The configuration connection therefore reports the real document,
+separate connection per active gRPC module. The configuration connection therefore reports the real document,
 while the naming, lock and AI connections answer with an empty `ClientConfigMetricResponse`. A
 module that has no configuration state still has to answer, or the console page breaks for a client
 that happens to use service discovery as well.
@@ -746,6 +747,12 @@ what the server says.
 These are not gaps. Each is either an addition with no Java counterpart or a place where this
 client deliberately behaves differently.
 
+- **.NET application startup.** In 0.3.0 `AddNacos` registers the root client and module clients.
+  A module connects on first use or explicit preconnection. `AddNacosHostedService` combines
+  startup selections, including Naming requested by service discovery and Web registration.
+  `AddNacosHealthCheck` observes Config, Naming or Lock on the host client. The `IConfiguration`
+  source owns a separate Config-only client. These choices affect local activation and ownership.
+  [Connection modules and labels](protocol-notes.md#connection-modules-and-labels)
 - **Explicit naming queries.** Java's common `getAllInstances` and selection overloads subscribe
   by default and can read the subscribed in-memory view. `GetInstancesAsync` issues a remote
   `ServiceQueryRequest` on each call and uses its local state after a connection failure or

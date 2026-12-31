@@ -101,7 +101,14 @@ public sealed class NacosTlsOptions
     /// translated. Windows ignores this setting and always uses its own cipher-suite policy, so it
     /// only takes effect on Linux and macOS.
     /// </remarks>
-    public IList<TlsCipherSuite> CipherSuites { get; } = [];
+    public IList<TlsCipherSuite> CipherSuites { get; private set; } = [];
+
+    internal NacosTlsOptions Snapshot()
+    {
+        var copy = (NacosTlsOptions)MemberwiseClone();
+        copy.CipherSuites = [.. CipherSuites];
+        return copy;
+    }
 
     /// <summary>
     /// Gets a value indicating whether any TLS behaviour deviates from the platform default.

@@ -1,4 +1,6 @@
 using Lolitacoding.Nacos.Client;
+using Lolitacoding.Nacos.Config;
+using Lolitacoding.Nacos.Internal;
 using Lolitacoding.Nacos.Locking;
 using Lolitacoding.Nacos.Protocol;
 using Lolitacoding.Nacos.Protocol.Generated;
@@ -152,6 +154,73 @@ public sealed class NacosClientFactoryTests
         // Every stream the module connections opened must be released, or a disposed client would
         // keep its server-side registrations alive.
         streams.ShouldAllBe(stream => stream.Disposed);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ConfigCallback_CanRetireItsOwnClientWhileExternalCallersWaitForItToReturn(bool replay)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        var retired = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var key = new NacosConfigKey("callback", "DEFAULT_GROUP");
+        var initial = new FakeNacosDuplexStream();
+        var replacement = new FakeNacosDuplexStream();
+        var streams = new Queue<FakeNacosDuplexStream>([initial, replacement]);
+        string content = "first";
+        var channels = new FakeNacosChannelFactory(address =>
+            new FakeNacosChannel(address, Respond, streams.Dequeue()));
+        var options = new NacosOptions { ServerAddresses = ["127.0.0.1:8848"] };
+        options.Config.EnableLocalCache = false;
+        options.Reconnect.InitialDelay = TimeSpan.FromMilliseconds(1);
+        await using var client = new NacosClient(NacosClientFactory.Create(
+            options, null, channels, TimeProvider.System, NullLoggerFactory.Instance));
+        await using IAsyncDisposable listener = await client.Config.AddListenerAsync(key, async (change, _) =>
+        {
+            if (change.Content == "second")
+            {
+                await client.DisposeAsync().AsTask().WaitAsync(timeout, ct);
+                retired.TrySetResult();
+                await release.Task.WaitAsync(timeout, ct);
+            }
+        }, ct);
+
+        content = "second";
+        if (replay)
+        {
+            initial.EndStream();
+        }
+        else
+        {
+            initial.Push(TestPayload.ForRequest(new ConfigChangeNotifyRequest { DataId = key.DataId, Group = key.Group }));
+        }
+
+        await retired.Task.WaitAsync(timeout, ct);
+        Task cleanup = client.DisposeAsync().AsTask();
+        try
+        {
+            cleanup.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await cleanup.WaitAsync(timeout, ct);
+        initial.Disposed.ShouldBeTrue();
+        replacement.Disposed.ShouldBe(replay);
+
+        Payload Respond(Payload request) => PayloadCodec.ReadTypeName(request) switch
+        {
+            "ServerCheckRequest" => FakeServerCheck.Responding()(request),
+            "ConfigBatchListenRequest" => PayloadCodec.Encode(new ConfigChangeBatchListenResponse
+            {
+                ChangedConfigs = [new ConfigContext { DataId = key.DataId, Group = key.Group }],
+            }),
+            _ => PayloadCodec.Encode(new ConfigQueryResponse { Content = content, Md5 = NacosMd5.Compute(content) }),
+        };
     }
 
     [Fact]

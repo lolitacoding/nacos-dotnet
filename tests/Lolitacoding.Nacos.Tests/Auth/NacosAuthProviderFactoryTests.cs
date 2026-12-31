@@ -1,5 +1,9 @@
 using Lolitacoding.Nacos.Auth;
+using Lolitacoding.Nacos.Client;
+using Lolitacoding.Nacos.Config;
 using Lolitacoding.Nacos.Internal;
+using Lolitacoding.Nacos.Tests.AI;
+using Lolitacoding.Nacos.Tests.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lolitacoding.Nacos.Tests.Auth;
@@ -75,6 +79,89 @@ public sealed class NacosAuthProviderFactoryTests
         INacosAuthProvider provider = Create(options);
 
         provider.ShouldBeSameAs(provided);
+    }
+
+    [Fact]
+    public async Task ClientDisposal_LeavesTheCallersProviderAvailable()
+    {
+        using var supplied = new FakeAuthProvider("user-provided");
+        var options = new NacosOptions { ServerAddresses = [Server.Original], AuthProvider = supplied };
+        NacosClient client = NacosClient.Create(options);
+        options.AuthProvider = null;
+
+        await client.DisposeAsync();
+
+        supplied.Disposed.ShouldBeFalse();
+        (await supplied.GetAccessTokenAsync(TestContext.Current.CancellationToken)).ShouldBe("user-provided");
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClientDisposal_CancelsQueuedAndActiveRefreshesAndWaitsForCleanup(bool oidc)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var handler = new AIHttpTestServer(async (_, _, requestToken) =>
+        {
+            started.TrySetResult();
+            try
+            {
+                await Task.Delay(Timeout.InfiniteTimeSpan, requestToken);
+                throw new InvalidOperationException("The refresh should have been canceled.");
+            }
+            finally
+            {
+                canceled.TrySetResult();
+                await release.Task.WaitAsync(timeout, ct);
+            }
+        });
+
+        using var http = new HttpClient(handler);
+        var options = new NacosOptions { ServerAddresses = [Server.Original] };
+        if (oidc)
+        {
+            options.Oidc = new NacosOidcOptions
+            {
+                TokenEndpoint = "https://id.example.org/token",
+                ClientId = "test-client",
+                ClientSecret = "test-secret",
+            };
+        }
+        else
+        {
+            options.UserName = "test-user";
+            options.Password = "test-password";
+        }
+
+        var channels = new FakeNacosChannelFactory(address =>
+            new FakeNacosChannel(address, FakeServerCheck.Responding(), new FakeNacosDuplexStream()));
+        await using var client = new NacosClient(NacosClientFactory.Create(
+            options, http, channels, TimeProvider.System, NullLoggerFactory.Instance));
+        var key = new NacosConfigKey("auth-test", "DEFAULT_GROUP");
+        Task active = client.Config.GetConfigAsync(key, ct);
+        await started.Task.WaitAsync(timeout, ct);
+        Task queued = client.Config.GetConfigAsync(key, ct);
+        Task first = client.DisposeAsync().AsTask();
+        Task second = client.DisposeAsync().AsTask();
+        try
+        {
+            await canceled.Task.WaitAsync(timeout, ct);
+            await Should.ThrowAsync<OperationCanceledException>(() => queued.WaitAsync(timeout, ct));
+            first.IsCompleted.ShouldBeFalse();
+            second.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await Task.WhenAll(first, second).WaitAsync(timeout, ct);
+        await Should.ThrowAsync<OperationCanceledException>(() => active.WaitAsync(timeout, ct));
+        handler.RequestCount.ShouldBe(1);
     }
 
     [Fact]

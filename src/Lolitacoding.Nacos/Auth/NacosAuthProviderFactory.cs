@@ -77,7 +77,7 @@ internal static class NacosAuthProviderFactory
             return AnonymousNacosAuthProvider.Instance;
         }
 
-        if (servers.Count == 0)
+        if (servers.Count == 0 && servers is not NacosServerList { IsDynamic: true })
         {
             throw new ArgumentException(
                 "At least one Nacos server address is required to authenticate.", nameof(servers));

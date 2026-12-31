@@ -2,6 +2,8 @@
 
 > 本文档面向 AI 编码助手（Claude Code / Copilot Agent / Cursor 等）。请先通读"全局约定"，再按"里程碑"顺序逐任务执行。每个任务必须满足其"验收标准"后才能进入下一个。
 
+> 当前迭代为 [0.3.0 包结构与客户端接入整理](docs/plan-0.3.0.md)。开发和本地验证已完成，预览及正式发布待执行。下文 v0.1 架构草案及已发布阶段记录保留为历史基线，全局质量约定继续适用。
+
 ## 1. 项目目标
 
 为 Nacos 提供现代化的 .NET 客户端 SDK：
@@ -174,6 +176,13 @@ INacosClientFactory / NacosClient
 - 预览版和正式版消费端均在真实 Nacos 3.3.0 单机上完成就绪状态 200 → 503 → 200、断线期间集群过滤、零权重实例排除、重连注册恢复、配置推送、ASP.NET Core 热更新和真实 `http+nacos://` 调用验证。16 并发各完成 128 轮远端配置读取、监听增删和实例查询，并确认远端配置删除及两个服务实例注销。两次完整运行均输出 `PASS`，退出码为 0，错误日志为空。
 - 首轮预览消费端因 PowerShell 缓冲标准输出错过重启触发窗口，调整为进程直接写入日志后完整复测通过。
 - NuGet Trusted Publishing 推送成功后，工作流从对应 changelog 条目自动创建并公开正式 GitHub Release。官网自动部署已通过，仓库内首页与 404 资源版本同步到 `0.2.0`，更新站点地图日期，并补充就绪检查说明及 OpenTelemetry、性能基线、Java 兼容性文档入口。[正式版说明](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.2.0)
+
+### 0.3.0 开发与验证
+
+- [x] 完成四包划分、主包 DI/Hosting/健康检查整合、按需连接与配置源重载。[0.3.0 迁移指南](docs/migration-to-0.3.0.md)
+- [x] Release 构建零警告零错误，1,170 项单元测试和既有 CI 矩阵的 149 项集成测试全部通过，覆盖 Nacos 3.0.2、3.2.4、3.3.0。Linux x64 Native AOT、预览及正式版本地四包独立消费和 Pages 离线切换验证通过。[本地验证记录](CHANGELOG.md#local-validation)
+- [ ] 在待发布提交上完成远程 CI，包括 Windows Native AOT。当前 Windows 本机缺少 MSVC 编译工具链。
+- [ ] 执行完整 CI 与预览版、正式版发布流程，核对 NuGet 实际消费及官网索引。[发布流程](docs/releasing.md)
 
 ### 后续（v1 之后）
 - 在真实阿里云 MSE 环境验证 RAM 签名。

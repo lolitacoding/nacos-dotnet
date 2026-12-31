@@ -62,7 +62,7 @@ internal interface INacosAIHttpPublicationParticipant
 /// then not merely idle but absent, so a client that never publishes over HTTP pays nothing.
 /// </para>
 /// </remarks>
-internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
+internal sealed class NacosAIHttpPublicationCoordinator : IDisposable, IAsyncDisposable
 {
     /// <summary>The interval used until the server reports one.</summary>
     private static readonly TimeSpan DefaultHeartbeatInterval = TimeSpan.FromSeconds(10);
@@ -74,8 +74,9 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
 
     private ITimer? _timer;
     private TimeSpan _heartbeatInterval = DefaultHeartbeatInterval;
-    private bool _maintaining;
-    private bool _closed;
+    private readonly CancellationTokenSource _shutdown = new();
+    private TaskCompletionSource? _cycle;
+    private Task? _disposal;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NacosAIHttpPublicationCoordinator"/> class.
@@ -101,6 +102,7 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
 
         lock (_gate)
         {
+            ObjectDisposedException.ThrowIf(_disposal is not null, this);
             _activity[participant] = false;
         }
     }
@@ -120,7 +122,7 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
 
         lock (_gate)
         {
-            if (_closed)
+            if (_disposal is not null)
             {
                 return;
             }
@@ -134,7 +136,7 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
 
             // A cycle that is already running reschedules itself when it finishes, so scheduling
             // from inside one would stack a second timer on the same interval.
-            if (_maintaining)
+            if (_cycle is not null)
             {
                 return;
             }
@@ -158,15 +160,17 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
 
         lock (_gate)
         {
-            if (_closed || _maintaining || !HasHttpPublication())
+            if (_disposal is not null || _cycle is not null || !HasHttpPublication())
             {
                 return;
             }
 
-            _maintaining = true;
+            _cycle = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
             snapshot = [.. _activity.Keys];
         }
 
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+        ct = linked.Token;
         try
         {
             await RedoAllAsync(snapshot, ct).ConfigureAwait(false);
@@ -221,26 +225,37 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
         {
             lock (_gate)
             {
-                _maintaining = false;
+                _cycle.TrySetResult();
+                _cycle = null;
                 ScheduleIfRequired();
             }
         }
     }
 
     /// <inheritdoc />
-    public void Dispose()
+    public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync()
     {
         lock (_gate)
         {
-            if (_closed)
-            {
-                return;
-            }
+            return new ValueTask(_disposal ??= StopAsync(_cycle?.Task ?? Task.CompletedTask));
+        }
+    }
 
-            _closed = true;
-            _timer?.Dispose();
-            _timer = null;
-            _activity.Clear();
+    private async Task StopAsync(Task pending)
+    {
+        CancelTimer();
+        _activity.Clear();
+        try
+        {
+            await _shutdown.CancelAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await pending.ConfigureAwait(false);
+            _shutdown.Dispose();
         }
     }
 
@@ -252,7 +267,7 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
     /// </remarks>
     private void ScheduleIfRequired()
     {
-        if (_closed || !HasHttpPublication())
+        if (_disposal is not null || !HasHttpPublication())
         {
             CancelTimer();
             return;
@@ -275,7 +290,7 @@ internal sealed class NacosAIHttpPublicationCoordinator : IDisposable
             _timer?.Dispose();
             _timer = null;
 
-            if (_closed || !HasHttpPublication())
+            if (_disposal is not null || !HasHttpPublication())
             {
                 return;
             }

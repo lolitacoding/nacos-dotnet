@@ -27,10 +27,11 @@ builder.Services.AddNacos(options =>
     options.ServerAddresses = [serverAddress];
     options.Namespace = "public";
 
-    // Nacos pushes no AI change, so a subscription is a poll. Five seconds keeps the demo readable.
+    // Refresh polling subscriptions every five seconds.
     options.AI.CacheRefreshInterval = TimeSpan.FromSeconds(5);
 });
 
+// This console reads resources on demand. The first gRPC operation opens just the AI connection.
 using IHost host = builder.Build();
 
 ILogger logger = host.Services.GetRequiredService<ILoggerFactory>().CreateLogger("Sample.AIRegistry");

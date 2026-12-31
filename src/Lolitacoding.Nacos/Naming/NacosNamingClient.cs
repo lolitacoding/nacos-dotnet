@@ -38,7 +38,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     private const int MatchCountOverLimitErrorCode = 50311;
 
     private readonly NacosOptions _options;
-    private readonly NacosGrpcConnection _connection;
+    private readonly NacosLazyModuleConnection _connection;
     private readonly NacosServiceSnapshotStore? _snapshots;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<NacosNamingClient> _logger;
@@ -94,6 +94,9 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// <summary>Prevents two redo passes from overlapping when one outlives the interval.</summary>
     private int _redoRunning;
 
+    private readonly Lazy<Task> _disposal;
+    private readonly NacosBackgroundTasks _timerWork;
+    private readonly Lock _registrationSync = new();
     private volatile bool _disposed;
 
     /// <summary>
@@ -108,11 +111,12 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// </param>
     public NacosNamingClient(
         NacosOptions options,
-        NacosGrpcConnection connection,
+        NacosLazyModuleConnection connection,
         TimeProvider timeProvider,
         ILogger<NacosNamingClient> logger,
         NacosServiceSnapshotStore? snapshots)
     {
+        _disposal = new Lazy<Task>(DisposeCoreAsync);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -122,6 +126,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         _connection = connection;
         _timeProvider = timeProvider;
         _logger = logger;
+        _timerWork = new NacosBackgroundTasks(logger);
         _snapshots = snapshots;
 
         // The server discards every registration and subscription when the connection drops, so
@@ -148,15 +153,12 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         NacosServiceKey resolved = service.WithDefaultNamespace(_options.Namespace);
         NacosInstance resolvedInstance = ApplyDefaultCluster(instance);
 
-        // A registration supersedes a deregistration still waiting to be retried for this service.
-        _pendingDeregistrations.TryRemove(resolved.ToString(), out _);
-
         // The registration is recorded before it is sent, so a reconnect that races the first
         // attempt still finds it and replays it. The key is the service, not the endpoint: the
         // server keeps one published instance set per service per connection, so a new
         // registration supersedes the previous one for replay as well.
         var registration = new Registration(resolved, [resolvedInstance], isBatch: false);
-        _registrations[resolved.ToString()] = registration;
+        RecordRegistration(registration);
 
         try
         {
@@ -217,8 +219,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         }
 
         var registration = new Registration(resolved, resolvedInstances, isBatch: true);
-        _pendingDeregistrations.TryRemove(resolved.ToString(), out _);
-        _registrations[resolved.ToString()] = registration;
+        RecordRegistration(registration);
 
         try
         {
@@ -273,8 +274,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         {
             // The removal is retried in the background, so a transient failure does not leave a
             // persistent instance registered until the process exits.
-            _pendingDeregistrations[resolved.ToString()] = pending;
-            StartRedo();
+            StartRedo(pending);
             throw;
         }
 
@@ -351,8 +351,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             }
             catch
             {
-                _pendingDeregistrations[resolved.ToString()] = pending;
-                StartRedo();
+                StartRedo(pending);
                 throw;
             }
 
@@ -363,8 +362,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         // The remainder replaces the tracked batch before it is sent, so a reconnect that races the
         // attempt replays the set the caller asked for rather than the one being replaced.
         var replacement = new Registration(resolved, remainder, isBatch: true);
-        _pendingDeregistrations.TryRemove(resolved.ToString(), out _);
-        _registrations[resolved.ToString()] = replacement;
+        RecordRegistration(replacement);
 
         try
         {
@@ -639,16 +637,20 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         WatchAsync("*", groupPattern, ct);
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(_disposal.Value);
+
+    private async Task DisposeCoreAsync()
     {
-        if (_disposed)
+        lock (_registrationSync)
         {
-            return;
+            _disposed = true;
+            _registrations.Clear();
+            _pendingDeregistrations.Clear();
+            _redoRegistrationsTimer?.Dispose();
+            _redoRegistrationsTimer = null;
         }
 
-        _disposed = true;
-
-        _connection.Reconnected -= OnReconnectedAsync;
+        await Task.WhenAll(_timerWork.StopAsync(), _connection.DisposeAsync().AsTask()).ConfigureAwait(false);
 
         foreach (Subscription subscription in _subscriptions.Values)
         {
@@ -656,12 +658,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
         }
 
         _subscriptions.Clear();
-        _registrations.Clear();
-        _pendingDeregistrations.Clear();
         _cache.Clear();
-
-        _redoRegistrationsTimer?.Dispose();
-        _redoRegistrationsTimer = null;
 
         // A fuzzy watch subscription is ended by completing its channel rather than by dropping it:
         // a consumer awaiting the next event would otherwise stay parked until its own token was
@@ -1548,7 +1545,7 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// <summary>
     /// Runs one periodic resynchronisation.
     /// </summary>
-    private void OnServiceWatchResyncTimer() => _ = ResyncServiceWatchesAsync();
+    private void OnServiceWatchResyncTimer() => _timerWork.Run(ResyncServiceWatchesAsync);
 
     /// <summary>
     /// Re-sends every naming watch so a push lost while the connection looked healthy is repaired.
@@ -1985,20 +1982,41 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
             new NacosServiceWatchCompleted(registration.Pattern));
     }
 
-    /// <summary>
-    /// Starts the timer that retries failed registrations and deregistrations.
-    /// </summary>
-    private void StartRedo()
+    private void RecordRegistration(Registration registration)
     {
-        TimeSpan interval = _options.Naming.RedoDelay;
+        lock (_registrationSync)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            string id = registration.Service.ToString();
+            _pendingDeregistrations.TryRemove(id, out _);
+            _registrations[id] = registration;
+        }
+    }
 
-        _redoRegistrationsTimer ??= _timeProvider.CreateTimer(
-            static state => ((NacosNamingClient)state!).OnRedoTimer(),
-            this,
-            Timeout.InfiniteTimeSpan,
-            Timeout.InfiniteTimeSpan);
+    /// <summary>Never arm a retry timer after shutdown, including on a canceled handshake.</summary>
+    private void StartRedo(PendingDeregistration? pending = null)
+    {
+        lock (_registrationSync)
+        {
+            if (_disposed)
+            {
+                return;
+            }
 
-        _redoRegistrationsTimer.Change(interval, interval);
+            if (pending is not null)
+            {
+                _pendingDeregistrations[pending.Service.ToString()] = pending;
+            }
+
+            TimeSpan interval = _options.Naming.RedoDelay;
+            _redoRegistrationsTimer ??= _timeProvider.CreateTimer(
+                static state => ((NacosNamingClient)state!).OnRedoTimer(),
+                this,
+                Timeout.InfiniteTimeSpan,
+                Timeout.InfiniteTimeSpan);
+
+            _redoRegistrationsTimer.Change(interval, interval);
+        }
     }
 
     /// <summary>
@@ -2006,16 +2024,19 @@ internal sealed class NacosNamingClient : INacosNamingClient, IDisposable
     /// </summary>
     private void StopRedoIfIdle()
     {
-        if (_pendingDeregistrations.IsEmpty && !_registrations.Values.Any(r => !r.Confirmed))
+        lock (_registrationSync)
         {
-            _redoRegistrationsTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            if (_pendingDeregistrations.IsEmpty && !_registrations.Values.Any(r => !r.Confirmed))
+            {
+                _redoRegistrationsTimer?.Change(Timeout.InfiniteTimeSpan, Timeout.InfiniteTimeSpan);
+            }
         }
     }
 
     /// <summary>
     /// Runs one redo pass without blocking the timer callback.
     /// </summary>
-    private void OnRedoTimer() => _ = RedoPendingAsync();
+    private void OnRedoTimer() => _timerWork.Run(RedoPendingAsync);
 
     /// <summary>
     /// Re-asserts every registration and deregistration that has not been acknowledged.

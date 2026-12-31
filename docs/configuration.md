@@ -4,14 +4,60 @@ This page lists every option, its default, and the rules the library enforces. O
 classes with settable properties, so they can be configured in code, bound from an
 `IConfiguration` section, or set through any other `IOptions<T>` source.
 
-Validation runs when a client is built (or, for the configuration source, when the source is
-added). An invalid option fails immediately with a `NacosConfigurationException` naming the
-offending setting, rather than surfacing later as a confusing connection failure.
+The main package supplies `AddNacos`, `AddNacosHostedService` and `AddNacosHealthCheck`. Import
+`Lolitacoding.Nacos.Extensions.DependencyInjection` for these extensions. Invalid client settings
+raise `NacosConfigurationException` when creating a client or adding a configuration source. DI
+reports the same validation failures through `OptionsValidationException` when resolving options.
+
+## Host startup and readiness
+
+`AddNacos` registers one root client and its modules. Resolving services and reading local status
+leave connections idle. The first operation activates the module it needs. In a generic host,
+select which modules to connect during startup and which ones must stay connected for readiness.
+
+```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddNacos(options =>
+{
+    options.ServerAddresses = ["http://127.0.0.1:8848"];
+    options.ConnectionTimeout = TimeSpan.FromSeconds(5);
+    options.Optional = true;
+});
+builder.Services.AddNacosHostedService(NacosModules.Config | NacosModules.Naming);
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming, tags: ["ready"]);
+```
+
+This host attempts both connections. It can start during an outage and use cached configuration.
+Its readiness check fails until Naming connects and whenever Naming loses its connection.
+
+- `AddNacosHostedService()` defaults to `NacosModules.None`. Repeated calls combine the flags on
+  one hosted service. Service discovery and Web registration each request Naming. Web registration
+  publishes the bound addresses after `ApplicationStarted`.
+- `ConnectModulesAsync(modules, ct)` accepts `Config`, `Naming`, `Lock` and `AI` flags. `None` skips
+  preconnection. AI skips gRPC when all configurable resource transports select HTTP. The existing
+  `ConnectAsync()` explicitly connects Config and Naming.
+- Concurrent first callers share one attempt per module. Canceling a caller ends its own wait.
+  The connection timeout and client disposal govern the shared work. With the default
+  `Optional = false`, a failed startup connection stops the host. A later manual call can retry a
+  failed initialization. `Optional = true` allows background reconnects after an initial outage.
+- Register checks explicitly. Each check reads only the local state of its required modules.
+  Activate them through startup or a manual call before gating traffic on readiness.
+  `GetServerStatus(module)` accepts one of `Config`, `Naming` or `Lock`. A dormant or disconnected
+  module reports `Down`. Checks accept any nonempty combination of those flags and reject unknown
+  bits and `AI`. An HTTP-based registry can serve requests without an AI gRPC connection.
+- The check name defaults to `nacos` and the failure status to `Unhealthy`. A Worker can publish
+  results through `IHealthCheckPublisher`. The host's Config status describes its own connection.
+  A bootstrap configuration source has a separate lifecycle.
 
 ## `NacosOptions`
 
-Shared by the configuration centre and the naming service. Per-subsystem tuning lives on `Config`
-and `Naming`.
+Each root captures its settings at creation and shares address discovery, authentication and HTTP
+resources across its modules. Subsequent edits to the options affect newly created clients. Runtime
+providers supplied by the caller keep their identity. Per-module settings live on `Config`, `Naming`
+and `AI`.
 
 | Property | Type | Default | Notes |
 | --- | --- | --- | --- |
@@ -25,7 +71,7 @@ and `Naming`.
 | `Oidc` | `NacosOidcOptions?` | `null` | Obtains a token from an OpenID Connect identity provider with the OAuth2 client-credentials grant. Mutually exclusive with the other four sources. |
 | `Ram` | `NacosRamOptions?` | `null` | Signs each request with an Alibaba Cloud AccessKey/SecretKey instead of presenting a token. Mutually exclusive with the other four sources. |
 | `RequestTimeout` | `TimeSpan` | 5 s | Timeout for a single request, and the budget a request waits for a connection when it arrives during a reconnect (see `docs/faq.md`). Must be positive. |
-| `ConnectionTimeout` | `TimeSpan` | 10 s | Timeout for establishing the connection and finishing the gRPC handshake. Must be positive. |
+| `ConnectionTimeout` | `TimeSpan` | 10 s | Timeout for establishing the connection and finishing the gRPC handshake. Range 1–4,294,967,294 ms. |
 | `HealthCheckInterval` | `TimeSpan` | 5 s | How long a connection may sit idle before it is probed. Mirrors the official client's keep-alive. |
 | `HealthCheckTimeout` | `TimeSpan` | 3 s | Timeout for a single health check. |
 | `LocalCacheDirectory` | `string?` | `null` | Where snapshots and failover files are written. When unset, a per-user folder under `LocalApplicationData/Lolitacoding.Nacos/<namespace>` is used. |
@@ -38,8 +84,9 @@ and `Naming`.
 | `EndpointRefreshInterval` | `TimeSpan` | 30 s | How often the list is polled. Must be positive; a change is applied at most once every 30 s regardless. |
 | `AppName` | `string?` | `null` | Reported to the server as the connection's application label. |
 | `LocalClientIp` | `string?` | `null` | Hint reported to the server. The server derives the authoritative address from the connection. |
-| `Optional` | `bool` | `false` | When `true`, an unreachable server is tolerated at startup; the client keeps retrying and serves cached values. When `false`, the first connect fails fast. |
+| `Optional` | `bool` | `false` | Tolerate an initial connection failure and retry in the background. Operations can still fail when no cached result is available. |
 | `Reconnect` | `NacosReconnectOptions` | see below | Reconnect policy. |
+| `Tls` | `NacosTlsOptions` | platform defaults | Server trust, mutual TLS and negotiation settings for HTTPS and gRPC over TLS. |
 | `Config` | `NacosConfigOptions` | see below | Configuration-centre options. |
 | `Naming` | `NacosNamingOptions` | see below | Naming options. |
 | `AI` | `NacosAIOptions` | see below | AI registry options. |
@@ -151,6 +198,22 @@ role or a credential file — are not discovered by the client; a deployment tha
 supply an `INacosAuthProvider`. And signing covers the gRPC transport only, so the AI registry's
 HTTP transport is not decorated.
 
+### `NacosTlsOptions`
+
+Use an `https://` server address to enable TLS for HTTP and gRPC. The operating system supplies the
+trust store, protocols and cipher suites by default. Each PEM setting accepts either inline text
+or a file path through its `File` counterpart.
+
+| Property | Default | Notes |
+| --- | --- | --- |
+| `ServerCertificateAuthority` / `ServerCertificateAuthorityFile` | `null` | Trusted private certificate authorities. |
+| `ClientCertificate` / `ClientCertificateFile` | `null` | Client certificate chain for mutual TLS. Requires a matching key. |
+| `ClientCertificateKey` / `ClientCertificateKeyFile` | `null` | Private key for the client certificate. |
+| `ClientCertificateKeyPassword` | `null` | Password for an encrypted private key. |
+| `EnabledSslProtocols` | `SslProtocols.None` | TLS protocol versions offered to the server. |
+| `CipherSuites` | empty | Ordered .NET `TlsCipherSuite` identifiers. Windows applies its own policy. |
+| `AllowUntrustedCertificate` | `false` | Skip server certificate validation for local development. |
+
 ### Address-server discovery
 
 An address server publishes the current list of Nacos servers as one address per line, so a
@@ -167,8 +230,8 @@ var options = new NacosOptions
 
 - `Endpoint` takes precedence over `ServerAddresses`. When both are set the configured addresses are
   ignored (and not validated) and event 1008 is logged.
-- The client starts with an empty list and seeds it in the background, so creating a client never
-  blocks on the endpoint. A connect waits up to `ConnectionTimeout` for the first answer and then
+- The first operation or explicit connection starts address discovery. A connection waits up to
+  `ConnectionTimeout` for the first answer and then
   fails with a `NacosConnectionException` that names the address server.
 - `Namespace` is only sent to the endpoint when it was explicitly configured, matching the Java
   client. `EndpointQueryParams` is appended verbatim, so it must already be URL-encoded.
@@ -184,7 +247,7 @@ The URL and answer shape are documented in `docs/protocol-notes.md`.
 | `InitialDelay` | `TimeSpan` | 1 s | Delay before the first reconnect attempt. Cannot be negative. |
 | `MaxDelay` | `TimeSpan` | 30 s | Upper bound of the exponential delay. Must be ≥ `InitialDelay`. |
 | `Multiplier` | `double` | `2.0` | Factor applied after each failed attempt. Must be ≥ 1.0 so delays never shrink. |
-| `MaxAttempts` | `int` | `0` | Consecutive attempts before giving up. `0` retries indefinitely. Cannot be negative. |
+| `MaxAttempts` | `int` | `0` | Consecutive attempts before giving up. `0` retries indefinitely. Cannot be negative. After the last failed retry, call `ConnectModulesAsync` to reconnect explicitly and replay subscriptions. |
 | `JitterFactor` | `double` | `0.2` | Maximum random jitter as a fraction of the delay (0.0–1.0). Spreads a reconnect storm across a fleet. |
 
 After a reconnect the client replays every configuration listener, service subscription and
@@ -244,21 +307,24 @@ its recovery after a reconnect is in-memory.
 
 ## `NacosConfigurationSourceOptions`
 
-Used by both `AddNacosConfiguration` overloads — the one on `IHostApplicationBuilder` and the one on
-`IConfigurationBuilder`. Deliberately smaller than `NacosOptions`: a configuration source only needs
-to reach the server and name the data ids it layers, so it does not expose transport tuning.
+Use `AddNacosConfiguration` on `IHostApplicationBuilder` or `IConfigurationBuilder` with a delegate
+or configuration section. Each provider owns a client that connects only to Config. The source
+loads before the DI container exists and can supply the settings for `AddNacos`. The host client
+can target a different cluster or namespace and use different credentials. Even on the same
+cluster, using Config in both clients costs two Config connections and potentially two logins.
 
 | Property | Type | Default | Notes |
 | --- | --- | --- | --- |
-| `ServerAddresses` | `IList<string>` | empty | **Required.** Same rules as `NacosOptions.ServerAddresses`. |
-| `Namespace` | `string` | `"public"` | Namespace the data ids are read from. |
+| `Client` | `NacosOptions` | `new()` | Configure `ServerAddresses` or `Endpoint`. All client validation rules apply, including authentication and TLS. |
 | `GroupName` | `string` | `"DEFAULT_GROUP"` | Group the data ids belong to. Cannot be empty. |
-| `DataIds` | `IList<string>` | empty | **Required.** Data ids to layer, in application order. Later data ids override earlier ones. |
-| `UserName` | `string?` | `null` | Must be set together with `Password`. |
-| `Password` | `string?` | `null` | Must be set together with `UserName`. |
-| `LocalCacheDirectory` | `string?` | `null` | Snapshot directory for failover. |
-| `Optional` | `bool` | `false` | When `false`, a failure to read the configuration aborts startup. |
-| `LoggerFactory` | `ILoggerFactory?` | `null` | Optional. The provider has no container to resolve a logger from. The host overload fills this in automatically; when the source is added through `IConfigurationBuilder`, pass one to see the source's warnings. |
+| `DataIds` | `IList<string>` | empty | **Required.** Later data ids override earlier ones. |
+| `LoggerFactory` | `ILoggerFactory?` | `null` | Set in code for `IConfigurationBuilder`. The Host overload provides deferred logging. |
+
+When upgrading from 0.2.x, move `ServerAddresses`, `Namespace`, `UserName`, `Password`,
+`LocalCacheDirectory` and `Optional` under `Client` on the source. For example,
+`source.Optional` becomes `source.Client.Optional`. Set this flag to tolerate failed connections
+and subscriptions on initial load. A failed explicit reload still throws and keeps the current
+data and subscriptions. [Migration guide](migration-to-0.3.0.md#bootstrap-settings)
 
 ### Logging
 
@@ -363,8 +429,34 @@ directly, and list properties use numeric indices:
 builder.Services.AddNacos(builder.Configuration.GetSection("Nacos"));
 ```
 
-`AddNacosConfiguration(section)` binds immediately, because a configuration provider cannot defer
-its read — the very next source may depend on the values this one produces.
+`AddNacosConfiguration(section)` reads the source section immediately. Use a separate, already
+populated bootstrap section so the first connection can be established before host options resolve.
+
+```json
+{
+  "NacosBootstrap": {
+    "Client": {
+      "ServerAddresses": [ "https://nacos.example.com:8848" ],
+      "Namespace": "public",
+      "ConnectionTimeout": "00:00:05",
+      "Tls": { "ServerCertificateAuthorityFile": "nacos-ca.pem" }
+    },
+    "GroupName": "DEFAULT_GROUP",
+    "DataIds": [ "shared.json", "my-service.yaml" ]
+  }
+}
+```
+
+```csharp
+using Lolitacoding.Nacos.Extensions.Configuration;
+
+builder.AddNacosConfiguration(builder.Configuration.GetSection("NacosBootstrap"));
+```
+
+Both entry points map values explicitly. Numeric and time span settings use invariant culture.
+An invalid conversion throws `NacosConfigurationException` identifying the full configuration key.
+Supply runtime objects such as `AuthProvider`, `Config.EncryptionProviders` and the source's
+`LoggerFactory` through delegates.
 
 ## Precedence and reload
 
@@ -372,5 +464,10 @@ its read — the very next source may depend on the values this one produces.
   it (`appsettings.json`, environment variables, and so on).
 - Within the source, `DataIds` are merged in order; a later data id overrides an earlier one for the
   same key.
-- A change reloads the merged view and fires the configuration reload token, which drives
-  `IOptionsMonitor<T>` and `IOptionsSnapshot<T>` refresh.
+- A remote change updates the merged view in place and fires the reload token. Listeners and the
+  current client stay active. Consumers such as `IOptionsMonitor<T>` see the updated values.
+- `IConfigurationRoot.Reload()` calls `Load()` on each provider. The Nacos provider temporarily
+  opens a candidate Config connection. It replaces the active client after successfully subscribing
+  to every data id. A failed candidate is disposed and its error propagates to the caller.
+- Disposing the configuration root releases the provider's subscriptions and client. DI manages
+  the lifetime of the host client.

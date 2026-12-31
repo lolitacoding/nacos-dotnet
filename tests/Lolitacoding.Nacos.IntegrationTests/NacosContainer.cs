@@ -36,8 +36,8 @@ internal sealed class NacosContainer : IAsyncDisposable
     /// <summary>The lowest host port a container's ports are taken from.</summary>
     private const int MinPort = 20000;
 
-    /// <summary>The bound the host ports are taken below.</summary>
-    private const int MaxPort = 60000;
+    /// <summary>Keep both ports below the default Linux and Windows ephemeral ranges.</summary>
+    private const int MaxPort = 32000;
 
     /// <summary>How many port pairs to consider before giving up on finding a free one.</summary>
     private const int PortPairAttempts = 32;
@@ -57,7 +57,9 @@ internal sealed class NacosContainer : IAsyncDisposable
     /// be seen as taken from here: the start fails with "port is already allocated" even though the
     /// port can be bound. Only the starts read and write the cursor, and they are serialized.
     /// </remarks>
-    private static int _nextPort = MinPort;
+    // Independent matrix processes can share one Docker daemon. Start them in different
+    // parts of the range so their successive pairs do not repeatedly collide.
+    private static int _nextPort = Random.Shared.Next(MinPort, MaxPort - NacosIntegrationImages.GrpcPortOffset);
 
     /// <summary>
     /// Serializes the starts, so that only one server is brought up at a time.
@@ -147,14 +149,36 @@ internal sealed class NacosContainer : IAsyncDisposable
 
                 return started;
             }
-            catch (DockerApiException exception)
-                when (attempt < MaxStartAttempts && IsPortConflict(exception))
+            catch (Exception exception)
             {
-                // The pair was taken by something the probe could not see. The next attempt probes
-                // from beyond it, because the cursor moved on when the pair was handed out, and the
-                // container has to go before another pair is tried.
+                // Docker Desktop can accept both bindings yet publish just one. Retry that
+                // case on another pair, while preserving real Nacos readiness timeouts.
+                bool retry = attempt < MaxStartAttempts && exception switch
+                {
+                    DockerApiException docker => IsPortConflict(docker),
+                    TimeoutException => !HasPortPair(container, httpPort),
+                    _ => false,
+                };
                 await container.DisposeAsync().ConfigureAwait(false);
+                if (!retry)
+                {
+                    throw;
+                }
             }
+        }
+    }
+
+    private static bool HasPortPair(IContainer container, ushort httpPort)
+    {
+        try
+        {
+            return container.GetMappedPublicPort(NacosIntegrationImages.HttpPort) == httpPort &&
+                container.GetMappedPublicPort(NacosIntegrationImages.GrpcPort) == httpPort + NacosIntegrationImages.GrpcPortOffset;
+        }
+        catch (InvalidOperationException)
+        {
+            // A missing port has no public mapping.
+            return false;
         }
     }
 
@@ -358,7 +382,7 @@ internal sealed class NacosContainer : IAsyncDisposable
         for (int attempt = 0; attempt < PortPairAttempts; attempt++)
         {
             int candidate = _nextPort;
-            _nextPort = candidate + Offset + 1 > MaxPort - Offset ? MinPort : candidate + Offset + 1;
+            _nextPort = candidate + 1 > MaxPort - Offset ? MinPort : candidate + 1;
 
             if (IsFree(candidate) && IsFree(candidate + Offset))
             {

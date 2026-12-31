@@ -51,7 +51,9 @@ The answer is `text/plain` with one server per line; blank lines are ignored:
 One unusable line rejects the whole answer, and so does an empty answer: the list already in use
 stays in force rather than being replaced by half a cluster.
 
-The list is fetched five times at startup (the nth attempt 100 ms after the previous one) and then
+The first operation needing an address, including an HTTP AI request or an explicit preconnection,
+starts the shared address provider. It tries up to five times to seed the list, waiting
+`n × 100 ms` after failed attempt `n`. It then polls
 once per `EndpointRefreshInterval` (30 s by default), with at most one applied change every 30
 seconds. A replacement is applied only when the set of addresses differs, ignoring order.
 
@@ -111,10 +113,9 @@ registry of the connections that declared their module and **ignore every other 
 `ConnectionBasedClientManager` (naming), `LockConnectionEventListener` and
 `AiConnectionBasedClientManager` all compare the label before they accept a client.
 
-A connection can therefore serve exactly one module, so this client opens **one gRPC connection per
-module** (`NacosConnectionModule`) rather than multiplexing every feature over a single stream. Each
-connection also sends `source = sdk`, which is how the server tells an SDK connection apart from a
-cluster-internal one.
+A connection can therefore serve exactly one module. Each root client opens **one connection per
+active gRPC module** (`NacosConnectionModule`). Each connection also sends `source = sdk`, which
+is how the server tells an SDK connection apart from a cluster-internal one.
 
 | Label | Value | Purpose |
 | --- | --- | --- |
@@ -129,10 +130,16 @@ message), which the server ignores because the labels are authoritative. A modul
 labels, such as the AI client's UUID, through the `extraLabels` argument; they are merged over the
 standard ones.
 
-Configuration and naming are connected eagerly because nearly every application uses them. The lock
-and AI connections are opened on first use instead: an application that never takes a lock and never
-asks the registry for anything would otherwise carry a handshake, a heartbeat and one socket per
-cluster node for a module it never calls.
+Config, Naming, Lock and AI open their gRPC transports on demand. A local status read starts
+no handshake. HTTP-only AI calls leave the AI stream idle. `NacosClient.ConnectAsync()` explicitly
+preconnects Config and Naming. `ConnectModulesAsync(modules, ct)` targets selected modules.
+Concurrent callers share one initial attempt per module. Cancellation ends one caller's wait,
+and client shutdown cancels pending initialization. A failed attempt can be retried.
+
+The host combines startup module selections, including Naming for service discovery and Web
+registration. An `IConfiguration` source owns a separate root and activates Config only.
+Local readiness checks observe selected connections on the host root. These .NET integration
+choices operate independently of the handshake and labels above.
 
 ## Server-initiated messages
 
@@ -1213,7 +1220,7 @@ See `NacosGrpcConnection.IsTokenRejection` and `NacosTokenProvider`.
 A dropped stream is detected by the read loop and by idle health checks. Recovery uses exponential
 backoff with jitter (`NacosOptions.Reconnect`) and is guarded so only one recovery runs at a time.
 
-Two subtle rules are worth calling out:
+Recovery applies to an established stream that was lost.
 
 - A read loop records the *epoch* of the connection it belongs to. A loop from a connection that has
   already been replaced must stay silent, or its stale failure would tear down the healthy
@@ -1224,9 +1231,9 @@ Two subtle rules are worth calling out:
   connection that is momentarily absent. The wait ends with the recovery's *first* attempt: a
   success sends the request (once — a failing request is still never replayed), a refusal hands the
   caller back to its own local copy, and the whole wait is bounded by `NacosOptions.RequestTimeout`,
-  which is the same budget the request itself gets. A client that has never connected does not wait
-  at all: that is a first connection rather than a reconnect, and blocking a caller on the
-  background probe that is establishing it would only make a failed startup slow. The official
+  which is the same budget the request itself gets. The first operation on an idle module waits
+  for initialization. If `Optional` allowed a failed first connection, subsequent requests skip the
+  recovery wait while a background attempt tries to establish the first stream. The official
   client's `RpcClient.request` polls for the same property within its own budget; a signal is the
   same contract without the polling, and the attempt boundary is what keeps a long outage from
   costing every read the whole budget.

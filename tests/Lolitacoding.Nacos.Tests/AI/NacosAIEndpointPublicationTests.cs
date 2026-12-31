@@ -1,7 +1,9 @@
 using System.Net;
 using System.Text.Json;
 using Lolitacoding.Nacos.AI;
+using Lolitacoding.Nacos.Client;
 using Lolitacoding.Nacos.Internal;
+using Lolitacoding.Nacos.Tests.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Time.Testing;
 
@@ -542,6 +544,108 @@ public sealed class NacosAIEndpointPublicationTests
         http.Method(4).ShouldBe(HttpMethod.Post);
         http.Requests[4].AbsolutePath.ShouldEndWith(AgentEndpointPath);
     }
+
+    [Fact]
+    public async Task Shutdown_DrainsHeartbeatBeforeRemovingBothPublicationsUsingTheLastAddresses()
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        var clock = new FakeTimeProvider();
+        var canceled = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new AIHttpTestServer(async (_, request, token) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("127.0.0.1:8848") };
+            }
+
+            if (request.Method == HttpMethod.Put)
+            {
+                using var registration = token.Register(() => canceled.TrySetResult());
+                await release.Task.WaitAsync(timeout, ct);
+                token.ThrowIfCancellationRequested();
+            }
+
+            return AIHttpTestServer.Liveness(heartbeatIntervalMillis: 1000);
+        });
+        using var http = new HttpClient(handler);
+        var options = new NacosOptions { Endpoint = "address-server" };
+        options.AI.TransportMode = NacosAITransportMode.Http;
+        await using var client = NacosClient.Create(options, http, timeProvider: clock);
+        await client.AI.Mcp.RegisterServerEndpointAsync("weather", "10.0.0.7", 8080, ct: ct);
+        await client.AI.Agent.RegisterEndpointsAsync(AgentBatch(), ct);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        handler.Method(3).ShouldBe(HttpMethod.Put);
+
+        Task first = client.DisposeAsync().AsTask();
+        Task second = client.DisposeAsync().AsTask();
+        try
+        {
+            await canceled.Task.WaitAsync(timeout, ct);
+            first.IsCompleted.ShouldBeFalse();
+            second.IsCompleted.ShouldBeFalse();
+            handler.RequestCount.ShouldBe(4);
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await Task.WhenAll(first, second).WaitAsync(timeout, ct);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        handler.RequestCount.ShouldBe(6);
+        handler.Method(4).ShouldBe(HttpMethod.Delete);
+        handler.Method(5).ShouldBe(HttpMethod.Delete);
+        handler.Requests.Skip(4).ShouldAllBe(uri => uri.Host == "127.0.0.1");
+        handler.Requests.Skip(4).ShouldContain(uri => uri.AbsolutePath.EndsWith(AgentEndpointPath, StringComparison.Ordinal));
+        handler.Requests.Skip(4).ShouldContain(uri => uri.AbsolutePath.EndsWith(McpEndpointPath, StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData(NacosAITransportMode.Grpc)]
+    [InlineData(NacosAITransportMode.Http)]
+    public async Task Shutdown_CancelsUnpublishedEndpointsAndNeverRestartsDiscovery(NacosAITransportMode mode)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        TimeSpan timeout = TimeSpan.FromSeconds(5);
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var handler = new AIHttpTestServer(async (_, _, token) =>
+        {
+            started.TrySetResult();
+            await Task.Delay(Timeout.InfiniteTimeSpan, TimeProvider.System, token);
+            return AIHttpTestServer.Liveness();
+        });
+        using var http = new HttpClient(handler);
+        var channels = new FakeNacosChannelFactory(address => new FakeNacosChannel(
+            address, FakeServerCheck.Responding(), new FakeNacosDuplexStream { AutoAckSetup = false }));
+        var options = mode == NacosAITransportMode.Grpc
+            ? new NacosOptions { ServerAddresses = ["127.0.0.1:8848"] }
+            : new NacosOptions { Endpoint = "address-server" };
+        options.AI.TransportMode = mode;
+        await using var client = new NacosClient(NacosClientFactory.Create(
+            options, http, channels, new FakeTimeProvider(), NullLoggerFactory.Instance));
+
+        Task mcp = client.AI.Mcp.RegisterServerEndpointAsync("weather", "10.0.0.7", 8080, ct: ct);
+        Task agent = client.AI.Agent.RegisterEndpointsAsync(AgentBatch(), ct);
+        if (mode == NacosAITransportMode.Http)
+        {
+            await started.Task.WaitAsync(timeout, ct);
+        }
+
+        await client.DisposeAsync().AsTask().WaitAsync(timeout, ct);
+        await Should.ThrowAsync<OperationCanceledException>(() => mcp.WaitAsync(timeout, ct));
+        await Should.ThrowAsync<OperationCanceledException>(() => agent.WaitAsync(timeout, ct));
+        (handler.RequestCount + channels.RequestedAddresses.Count).ShouldBe(1);
+    }
+
+    private static NacosAgentEndpointBatch AgentBatch() => new()
+    {
+        AgentName = "planner",
+        Protocol = "jsonrpc",
+        RuntimeVersion = "2.0.0",
+        Endpoints = [new NacosAgentRuntimeEndpoint { Uri = "https://10.0.0.7:8080" }],
+    };
 
     private static AIHttpTestServer Liveness() =>
         new((_, _) => AIHttpTestServer.Liveness());

@@ -10,15 +10,21 @@ service registration & discovery, distributed locking, and the AI registry.
 
 ## Install
 
-Run this in a .NET 11 project to install the latest stable core package from NuGet.
+This branch documents **0.3.0**. In a .NET 11 project, the following command selects the latest
+stable main package on NuGet. For a preview or local build, specify its exact version with
+`--version`. [Package verification](docs/releasing.md#package-verification)
 
 ```sh
 dotnet add package Lolitacoding.Nacos
 ```
 
-For a local Nacos server, expose both HTTP (8848) and client gRPC (9848).
-See the [quick start](docs/quickstart.md) for the optional integration packages and the
-[changelog](CHANGELOG.md) for release notes.
+Install the main package for direct calls, DI or a Worker. Each adapter below brings in the
+main package, so an application using just one adapter can install that adapter alone.
+Use the same version for all SDK packages. When upgrading from 0.2.x, remove the old DI package
+and rebuild. [Migration to 0.3.0](docs/migration-to-0.3.0.md)
+
+For a local Nacos server, expose HTTP (8848) and client gRPC (9848).
+[Quick start](docs/quickstart.md) · [Changelog](CHANGELOG.md)
 
 ## Why another Nacos client?
 
@@ -26,22 +32,21 @@ See the [quick start](docs/quickstart.md) for the optional integration packages 
   event into an exhaustive `switch`, runtime async hands `async` methods to the runtime instead of a
   generated state machine, and `System.Text.Json` source generation, `Span<T>`, `Channel<T>` and
   `TimeProvider` are used directly.
-- **Native AOT and trimming friendly.** No reflection-based serialization, no runtime code
-  generation; every `IL2xxx`/`IL3xxx` warning is an error in this repository.
+- **Native AOT and trimming.** CI publishes the main package's direct client, DI delegate and
+  configuration-section paths with trim and AOT warnings as errors. [AOT sample](samples/Sample.Aot/Program.cs)
 - **First-class .NET integration.** `IConfiguration`, dependency injection, `IHostedService`,
   `IHttpClientFactory`, and hot-reload through `IOptionsMonitor<T>`.
 - **Nacos 3.x.** The transport speaks the Nacos gRPC protocol and the v3 HTTP OpenAPI for
   authentication. Encryption in transit is available by pointing `ServerAddresses` at `https://`.
 
-## Project layout
+## NuGet packages
 
 | Project | Purpose |
 | --- | --- |
-| [`Lolitacoding.Nacos`](src/Lolitacoding.Nacos/README.md) | Core: protocol, transport, Config, Naming, Lock and AI clients. |
-| [`Lolitacoding.Nacos.Extensions.DependencyInjection`](src/Lolitacoding.Nacos.Extensions.DependencyInjection/README.md) | `AddNacos(...)`, options binding and validation, lifetime management. |
-| [`Lolitacoding.Nacos.Extensions.Configuration`](src/Lolitacoding.Nacos.Extensions.Configuration/README.md) | `AddNacosConfiguration(...)` configuration provider with change tokens. |
-| [`Lolitacoding.Nacos.Extensions.ServiceDiscovery`](src/Lolitacoding.Nacos.Extensions.ServiceDiscovery/README.md) | `AddNacosServiceDiscovery()` integration for `Microsoft.Extensions.ServiceDiscovery`. |
-| [`Lolitacoding.Nacos.AspNetCore`](src/Lolitacoding.Nacos.AspNetCore/README.md) | Automatic instance registration and deregistration for ASP.NET Core apps. |
+| [`Lolitacoding.Nacos`](src/Lolitacoding.Nacos/README.md) | Config, Naming, Lock and AI clients, DI, options, named HTTP client, explicit hosted startup and health checks. |
+| [`Lolitacoding.Nacos.Extensions.Configuration`](src/Lolitacoding.Nacos.Extensions.Configuration/README.md) | `IConfiguration` source with JSON, YAML and Properties parsing and hot reload. |
+| [`Lolitacoding.Nacos.Extensions.ServiceDiscovery`](src/Lolitacoding.Nacos.Extensions.ServiceDiscovery/README.md) | Resolve service endpoints through `Microsoft.Extensions.ServiceDiscovery`. |
+| [`Lolitacoding.Nacos.AspNetCore`](src/Lolitacoding.Nacos.AspNetCore/README.md) | Register the Web server's bound address and deregister on shutdown. |
 
 ## Quick start
 
@@ -59,9 +64,8 @@ var options = new NacosOptions
     AppName = "my-service",
 };
 
-// Construction does not connect; call ConnectAsync before issuing requests.
+// The first read opens just the Config connection.
 await using NacosClient client = NacosClient.Create(options);
-await client.ConnectAsync();
 
 var key = new NacosConfigKey("appsettings.json", NacosConstants.DefaultGroup);
 
@@ -173,9 +177,13 @@ NacosServiceListPage page = await client.Naming.GetServicesAsync(
 Console.WriteLine($"{page.Services.Count} of {page.Count} services");
 ```
 
-### Dependency injection
+### Dependency injection, startup and readiness
 
 ```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
 builder.Services.AddNacos(options =>
 {
     options.ServerAddresses = ["http://127.0.0.1:8848"];
@@ -183,28 +191,47 @@ builder.Services.AddNacos(options =>
 });
 ```
 
-`AddNacos` registers `NacosClient` and each feature client — `INacosConfigClient`, `INacosNamingClient`,
-`INacosLockClient`, `INacosAIClient` — as singletons that resolve to the instance the shared client
-holds, so a second registration never opens a second connection.
+`AddNacos` registers a container-owned `NacosClient` and its four module clients as singletons.
+Resolving them leaves all connections idle. Each module opens its own gRPC connection on first
+use, and HTTP-only AI requests use HTTP directly. To preconnect a manually created client,
+call `await client.ConnectModulesAsync(NacosModules.Config)`. The parameterless `ConnectAsync()`
+explicitly connects both Config and Naming.
+
+In a generic Host, configure startup and readiness separately. This example preconnects two
+modules and requires only Naming for readiness.
+
+```csharp
+builder.Services.AddNacosHostedService(NacosModules.Config | NacosModules.Naming);
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
+```
+
+The check reads local state. Choose Config, Naming or Lock, or combine them. An inactive
+required module reports `Down` until activated. A Worker can publish the result through
+`IHealthCheckPublisher`. [Worker example](samples/Sample.ConfigConsole/Program.cs)
 
 ### Configuration provider with hot reload
 
 ```csharp
+using Lolitacoding.Nacos.Extensions.Configuration;
+
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = ["http://127.0.0.1:8848"];
+    options.Client.ServerAddresses = ["http://127.0.0.1:8848"];
+    options.Client.Optional = true;
     options.DataIds = ["appsettings.json"];
-    options.Optional = true;
 });
 ```
 
-The host overload connects the source's diagnostics to the application's logging, so a load and
-every applied change are visible without passing a logger factory.
+The source loads before DI, owns a separate Config-only client and forwards diagnostics to
+the host's logger. Using Config in the host as well opens a second Config connection and may
+require a second login. Host health checks observe the host client only.
 
 ### Service discovery for `HttpClient`
 
 ```csharp
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
 using Lolitacoding.Nacos.Extensions.ServiceDiscovery;
+using Microsoft.Extensions.DependencyInjection;
 
 builder.Services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
 builder.Services.AddNacosServiceDiscovery();
@@ -213,6 +240,9 @@ builder.Services.AddHttpClient("orders", client => client.BaseAddress = new Uri(
     .AddServiceDiscovery();
 ```
 
+Service discovery and Web registration both request Naming at host startup. Together they share
+one Naming connection and leave readiness to the application.
+
 The `+nacos` suffix selects the Nacos provider while `http` remains the protocol, and the resolved
 instance address is substituted before the request is sent. A bare `order-service` URI resolves
 through Nacos too; see the [quick start](docs/quickstart.md) and
@@ -220,11 +250,9 @@ through Nacos too; see the [quick start](docs/quickstart.md) and
 
 ### Aspire orchestration
 
-The [Lolitacoding Aspire integrations](https://github.com/lolitacoding/aspire) repository adds an
-[Aspire](https://learn.microsoft.com/dotnet/aspire/) hosting package that runs a Nacos server from an
-AppHost and a client package that binds the Nacos clients to the injected connection string. See
-[docs/nacos.md](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md) for ports,
-persistence, authentication and the sample.
+The separate Aspire integration runs Nacos from an AppHost. Its client integration at `a982eeb`
+still references the 0.1.0 DI package. Check the client package's dependency graph before using
+it with 0.3.0. [Aspire migration notes](docs/migration-to-0.3.0.md#aspire-consumers)
 
 ### Distributed locking
 
@@ -253,7 +281,7 @@ deadlocking.
 The lock is a lease the server grants to an owner, so it survives a caller that dies — usually
 released at once, because the connection goes with the process. There is no fencing token, so a
 critical section that must not outlive its lock checks `lease.IsHeld` before committing. The lock
-connection is opened on first use, and `client.Lock` also exposes the individual operations for a
+connection opens on first use by default, and `client.Lock` also exposes the individual operations for a
 caller that needs its own owner. See
 [quick start §10](docs/quickstart.md#10-take-a-distributed-lock) for both forms.
 
@@ -267,7 +295,7 @@ acquires and releases, so renewals and queued waiting need a 3.3 server;
 using Lolitacoding.Nacos.AI;
 
 // What the server currently serves, with the tools, resources and endpoints it resolved.
-NacosMcpServerDetail server = await client.AI.Mcp.GetServerAsync("weather", cancellationToken);
+NacosMcpServerDetail server = await client.AI.Mcp.GetServerAsync("weather", ct: cancellationToken);
 
 foreach (NacosMcpTool tool in server.ToolSpec?.Tools ?? [])
 {
@@ -362,8 +390,8 @@ The AI registry is served from Nacos **3.0.3** on, the agent card registry from 
 prompt, skill and agent-specification registries from **3.2.0** on, and the RAD agent registry and
 its watch from **3.3** on;
 [the FAQ](docs/faq.md#which-nacos-versions-are-supported)
-says which server each module needs. The AI connection is opened on first use, like the lock
-connection, and carries the `ai` module label plus the per-client identifier Nacos records with
+says which server each module needs. The first AI operation that needs gRPC opens its connection
+by default. It carries the `ai` module label plus the per-client identifier Nacos records with
 everything the client publishes. See
 [quick start §11](docs/quickstart.md#11-use-the-ai-registry) and `samples/Sample.AIRegistry`, which
 reads every resource from a host and follows an MCP server.
@@ -384,6 +412,7 @@ live configuration, Nacos service discovery, readiness checks and console or OTL
 ## Documentation
 
 - [Quick start](docs/quickstart.md)
+- [Migration to 0.3.0](docs/migration-to-0.3.0.md)
 - [Configuration reference](docs/configuration.md)
 - [Aspire orchestration](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md)
 - [Migration from `nacos-sdk-csharp`](docs/migration-from-nacos-sdk-csharp.md)

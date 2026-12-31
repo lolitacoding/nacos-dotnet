@@ -45,6 +45,9 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly NacosAISnapshot<NacosMcpServerDetail>? _snapshot;
+    private readonly NacosBackgroundTasks _refreshes;
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task? _disposal;
 
     private readonly ConcurrentDictionary<string, NacosMcpServerDetail> _servers = new(StringComparer.Ordinal);
     private readonly NacosKeyedGate _opening = new();
@@ -91,6 +94,7 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
         _timeProvider = timeProvider;
         _logger = logger;
         _snapshot = snapshot;
+        _refreshes = new NacosBackgroundTasks(logger);
     }
 
     /// <summary>
@@ -137,7 +141,8 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
             NacosMcpServerDetail? current = Lookup(key);
             if (current is null && !_subscriptions.ContainsKey(key))
             {
-                current = await TryQueryAsync(name, version, ct).ConfigureAwait(false);
+                using var opening = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+                current = await TryQueryAsync(name, version, opening.Token).ConfigureAwait(false);
             }
 
             await _publishGate.WaitAsync(ct).ConfigureAwait(false);
@@ -221,20 +226,32 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
     {
         lock (_subscriptionSync)
         {
-            _disposed = true;
-            foreach (NacosAIResourceSubscription<NacosMcpServerDetail> subscription in _subscriptions.Values)
-            {
-                subscription.Refresh?.Cancel();
-                foreach (var writer in subscription.Writers)
-                {
-                    writer.TryComplete();
-                }
-            }
+            return new ValueTask(_disposal ??= DisposeCoreAsync());
+        }
+    }
 
-            _subscriptions.Clear();
+    private async Task DisposeCoreAsync()
+    {
+        _disposed = true;
+        foreach (NacosAIResourceSubscription<NacosMcpServerDetail> subscription in _subscriptions.Values)
+        {
+            subscription.Refresh?.Cancel();
+            foreach (var writer in subscription.Writers)
+            {
+                writer.TryComplete();
+            }
         }
 
-        return ValueTask.CompletedTask;
+        _subscriptions.Clear();
+        try
+        {
+            await _shutdown.CancelAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await _refreshes.StopAsync().ConfigureAwait(false);
+            _shutdown.Dispose();
+        }
     }
 
     /// <summary>
@@ -453,7 +470,7 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
     {
         var source = new CancellationTokenSource();
 
-        _ = Task.Run(() => RefreshAsync(name, version, source), CancellationToken.None);
+        _refreshes.Run(() => RefreshAsync(name, version, source));
 
         return source;
     }
@@ -480,12 +497,11 @@ internal sealed class NacosMcpServerCache : IAsyncDisposable
 
                 try
                 {
-                    // The read itself is not cancelled: it is already in flight when the last
-                    // subscriber leaves, and letting it finish keeps the cache consistent.
+                    // The last subscriber stops the timer. Cache shutdown also cancels in-flight reads.
                     NacosMcpServerDetail detail =
-                        await _query(name, version, CancellationToken.None).ConfigureAwait(false);
+                        await _query(name, version, _shutdown.Token).ConfigureAwait(false);
 
-                    await ProcessAsync(detail, CancellationToken.None).ConfigureAwait(false);
+                    await ProcessAsync(detail, _shutdown.Token).ConfigureAwait(false);
                 }
                 catch (NacosServerException ex) when (ex.ErrorCode == NotFoundErrorCode)
                 {

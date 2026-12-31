@@ -9,11 +9,12 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Lolitacoding.Nacos\Lolitacoding.Nacos.csproj" />
-    <ProjectReference Include="..\Lolitacoding.Nacos.Extensions.DependencyInjection\Lolitacoding.Nacos.Extensions.DependencyInjection.csproj" />
+    <Compile Include="..\Lolitacoding.Nacos\DependencyInjection\NacosOptionsBinder.cs" Link="NacosOptionsBinder.cs" />
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Configuration.Binder" />
+    <!-- .NET 11 supplies the Hosting, DI, logging and Options abstractions. -->
+    <PackageReference Include="Microsoft.Extensions.Configuration" />
   </ItemGroup>
 
   <ItemGroup Label="Optional parsers">

@@ -662,7 +662,7 @@ public sealed class NacosServiceWatchTests
                 return channel;
             });
 
-            Connection = new NacosGrpcConnection(
+            Connection = new NacosLazyModuleConnection(
                 options,
                 NacosConnectionModule.Naming,
                 [NacosServerAddress.Parse("127.0.0.1:8848")],
@@ -684,7 +684,7 @@ public sealed class NacosServiceWatchTests
 
         public NacosNamingClient Client { get; }
 
-        public NacosGrpcConnection Connection { get; }
+        public NacosLazyModuleConnection Connection { get; }
 
         public Task ConnectAsync(CancellationToken ct) => Connection.ConnectAsync(ct);
 

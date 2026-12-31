@@ -43,7 +43,8 @@ internal sealed class NacosAIClient : INacosAIClient, IDisposable
     /// </remarks>
     private readonly string _clientUuid = Guid.NewGuid().ToString();
 
-    private bool _disposed;
+    private readonly Lazy<Task> _disposal;
+    private volatile bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NacosAIClient"/> class.
@@ -70,6 +71,7 @@ internal sealed class NacosAIClient : INacosAIClient, IDisposable
         INacosAuthProvider? authProvider = null,
         NacosAISnapshotStore? snapshots = null)
     {
+        _disposal = new Lazy<Task>(DisposeCoreAsync);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(servers);
         ArgumentNullException.ThrowIfNull(channelFactory);
@@ -84,32 +86,18 @@ internal sealed class NacosAIClient : INacosAIClient, IDisposable
             [NacosAIRemote.ClientUuidLabel] = _clientUuid,
         };
 
-        _connection = new NacosLazyModuleConnection(async ct =>
-        {
-            var connection = new NacosGrpcConnection(
-                options,
-                NacosConnectionModule.AI,
-                servers,
-                channelFactory,
-                timeProvider,
-                connectionLogger,
-                random,
-                authProvider,
-                labels);
-
-            // An endpoint published through the AI module is an instance owned by the connection
-            // that registered it, so the server drops it with the connection. Replaying is what
-            // keeps it published across a reconnect.
-            connection.Reconnected += OnReconnectedAsync;
-
-            // A watch hint arrives as a pushed request rather than as a reply, and only the AI
-            // module pushes one. The manager that owns the watches is what answers it, because the
-            // watch key only means something to the client that installed the watch.
-            connection.ServerRequestReceived += OnServerRequestAsync;
-
-            await connection.ConnectAsync(ct).ConfigureAwait(false);
-            return connection;
-        });
+        _connection = new NacosLazyModuleConnection(
+            options,
+            NacosConnectionModule.AI,
+            servers,
+            channelFactory,
+            timeProvider,
+            connectionLogger,
+            random,
+            authProvider,
+            labels);
+        _connection.Reconnected += OnReconnectedAsync;
+        _connection.ServerRequestReceived += OnServerRequestAsync;
 
         var http = new NacosAIHttpClient(
             servers,
@@ -117,7 +105,9 @@ internal sealed class NacosAIClient : INacosAIClient, IDisposable
             options.RequestTimeout,
             loggerFactory.CreateLogger<NacosAIHttpClient>(),
             authProvider,
-            _clientUuid);
+            _clientUuid,
+            timeProvider,
+            options.ConnectionTimeout);
 
         // The MCP and agent registries publish endpoints over the same HTTP client identity, so one
         // coordinator heartbeats and replays both: the server keeps one liveness record per client,
@@ -179,6 +169,12 @@ internal sealed class NacosAIClient : INacosAIClient, IDisposable
 
     /// <inheritdoc />
     public INacosAgentRegistry Agent => _agent;
+
+    internal Task ConnectAsync(CancellationToken ct)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        return _connection.ConnectAsync(ct);
+    }
 
     /// <summary>
     /// Gets the AI registry connection, creating it if this is the first use.
@@ -250,40 +246,37 @@ internal sealed class NacosAIClient : INacosAIClient, IDisposable
             : _agent.Watch.OnServerRequestAsync(request, ct);
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(_disposal.Value);
+
+    private async Task DisposeCoreAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
         _disposed = true;
+        _connection.StopInitializing();
 
-        // The subscriptions are stopped first: their refresh loops talk over the connection, and
-        // completing them ends the enumerations a caller may still be reading. The watches are
-        // closed for the same reason, and before the connection so a removal can still be sent. The
-        // endpoint publications are removed before the coordinator stops, so a heartbeat in flight
-        // cannot race the shutdown, and before the connection, so a gRPC removal still reaches the
-        // server.
-        await _agent.DisposeAsync().ConfigureAwait(false);
-        await _agentCard.DisposeAsync().ConfigureAwait(false);
-        await _agentSpec.DisposeAsync().ConfigureAwait(false);
-        await _skill.DisposeAsync().ConfigureAwait(false);
-        await _prompt.DisposeAsync().ConfigureAwait(false);
-        await _mcp.DisposeAsync().ConfigureAwait(false);
-        _coordinator.Dispose();
-        await _connection.DisposeAsync().ConfigureAwait(false);
+        // Stop replay before removing publications. The existing connection is still needed
+        // to remove gRPC endpoints and watches, even when the other resources use HTTP.
+        try
+        {
+            await _coordinator.DisposeAsync().ConfigureAwait(false);
+            await Task.WhenAll(
+                _agent.DisposeAsync().AsTask(),
+                _agentCard.DisposeAsync().AsTask(),
+                _agentSpec.DisposeAsync().AsTask(),
+                _skill.DisposeAsync().AsTask(),
+                _prompt.DisposeAsync().AsTask(),
+                _mcp.DisposeAsync().AsTask()).ConfigureAwait(false);
+        }
+        finally
+        {
+            await _connection.DisposeAsync().ConfigureAwait(false);
+        }
     }
 
     /// <summary>
     /// Releases the client synchronously.
     /// </summary>
     /// <remarks>
-    /// A dependency injection container disposes its singletons synchronously by default, and a
-    /// service that implements only <see cref="IAsyncDisposable"/> makes the container throw when it
-    /// is disposed that way. Like the shared client, configuration and naming, the AI client is
-    /// therefore also synchronously disposable; the disposal closes in-process resources rather than
-    /// waiting on the server, so blocking briefly here is safe.
+    /// Synchronous disposal also waits for endpoint removal. Prefer asynchronous disposal in hosts.
     /// </remarks>
     void IDisposable.Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 }

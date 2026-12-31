@@ -161,6 +161,9 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     private const int NotModifiedErrorCode = 304;
 
     private readonly NacosAIResourceCacheOptions<T> _options;
+    private readonly NacosBackgroundTasks _refreshes;
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task? _disposal;
 
     private readonly ConcurrentDictionary<string, T> _resources = new(StringComparer.Ordinal);
     private readonly NacosKeyedGate _opening = new();
@@ -190,6 +193,7 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
         ArgumentNullException.ThrowIfNull(options);
 
         _options = options;
+        _refreshes = new NacosBackgroundTasks(options.Logger);
     }
 
     /// <summary>
@@ -239,7 +243,8 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
             ObjectDisposedException.ThrowIf(_disposed, this);
             if (Lookup(key) is null && !_subscriptions.ContainsKey(key))
             {
-                await TryQueryAsync(name, version, label, key, ct).ConfigureAwait(false);
+                using var opening = CancellationTokenSource.CreateLinkedTokenSource(ct, _shutdown.Token);
+                await TryQueryAsync(name, version, label, key, opening.Token).ConfigureAwait(false);
             }
 
             await _publishGate.WaitAsync(ct).ConfigureAwait(false);
@@ -297,20 +302,32 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     {
         lock (_subscriptionSync)
         {
-            _disposed = true;
-            foreach (NacosAIResourceSubscription<T?> subscription in _subscriptions.Values)
-            {
-                subscription.Refresh?.Cancel();
-                foreach (var writer in subscription.Writers)
-                {
-                    writer.TryComplete();
-                }
-            }
+            return new ValueTask(_disposal ??= DisposeCoreAsync());
+        }
+    }
 
-            _subscriptions.Clear();
+    private async Task DisposeCoreAsync()
+    {
+        _disposed = true;
+        foreach (NacosAIResourceSubscription<T?> subscription in _subscriptions.Values)
+        {
+            subscription.Refresh?.Cancel();
+            foreach (var writer in subscription.Writers)
+            {
+                writer.TryComplete();
+            }
         }
 
-        return ValueTask.CompletedTask;
+        _subscriptions.Clear();
+        try
+        {
+            await _shutdown.CancelAsync().ConfigureAwait(false);
+        }
+        finally
+        {
+            await _refreshes.StopAsync().ConfigureAwait(false);
+            _shutdown.Dispose();
+        }
     }
 
     /// <summary>
@@ -629,7 +646,7 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
     {
         var source = new CancellationTokenSource();
 
-        _ = Task.Run(() => RefreshAsync(name, version, label, key, source), CancellationToken.None);
+        _refreshes.Run(() => RefreshAsync(name, version, label, key, source));
 
         return source;
     }
@@ -665,23 +682,22 @@ internal sealed class NacosAIResourceCache<T> : IAsyncDisposable
 
                 try
                 {
-                    // The read itself is not cancelled: it is already in flight when the last
-                    // subscriber leaves, and letting it finish keeps the cache consistent.
+                    // The last subscriber stops the timer. Cache shutdown also cancels in-flight reads.
                     T resource = await _options.Query(
                         name,
                         version,
                         label,
                         Lookup(key) is { } cached ? _options.Hash(cached) : null,
-                        CancellationToken.None).ConfigureAwait(false);
+                        _shutdown.Token).ConfigureAwait(false);
 
-                    await ProcessAsync(key, resource, CancellationToken.None).ConfigureAwait(false);
+                    await ProcessAsync(key, resource, _shutdown.Token).ConfigureAwait(false);
                 }
                 catch (NacosServerException ex) when (ex.ErrorCode == NotFoundErrorCode)
                 {
                     // Withdrawn, or a version that is no longer served. A subscriber is told, because
                     // a resource that is gone is not indistinguishable from one that has not
                     // arrived yet.
-                    await ProcessAsync(key, null, CancellationToken.None).ConfigureAwait(false);
+                    await ProcessAsync(key, null, _shutdown.Token).ConfigureAwait(false);
                 }
                 catch (NacosServerException ex) when (ex.ErrorCode == NotModifiedErrorCode)
                 {

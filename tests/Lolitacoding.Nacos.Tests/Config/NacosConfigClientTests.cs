@@ -1653,7 +1653,7 @@ public sealed class NacosConfigClientTests
 
             configureConfig?.Invoke(options.Config);
 
-            var connection = new NacosGrpcConnection(
+            var connection = new NacosLazyModuleConnection(
                 options,
                 NacosConnectionModule.Config,
                 [NacosServerAddress.Parse("127.0.0.1:8848")],
@@ -1693,7 +1693,7 @@ public sealed class NacosConfigClientTests
 
         public NacosConfigClient Client { get; }
 
-        private NacosGrpcConnection Connection { get; }
+        private NacosLazyModuleConnection Connection { get; }
 
         /// <summary>Reads a configuration, connecting the transport first.</summary>
         /// <param name="key">The configuration to read.</param>

@@ -1,7 +1,8 @@
 # Lolitacoding.Nacos.Extensions.Configuration
 
-An `IConfiguration` provider for [`Lolitacoding.Nacos`](https://www.nuget.org/packages/Lolitacoding.Nacos)
-with hot reload through `IChangeToken` and `IOptionsMonitor<T>`.
+Load Nacos documents into `IConfiguration` and receive changes through `IChangeToken` and
+`IOptionsMonitor<T>`. This package brings in the main Nacos client, Microsoft configuration
+support and YamlDotNet.
 
 ```shell
 dotnet add package Lolitacoding.Nacos.Extensions.Configuration
@@ -16,11 +17,11 @@ var builder = WebApplication.CreateBuilder(args);
 
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = ["http://127.0.0.1:8848"];
-    options.Namespace = "public";
+    options.Client.ServerAddresses = ["http://127.0.0.1:8848"];
+    options.Client.Namespace = "public";
+    options.Client.ConnectionTimeout = TimeSpan.FromSeconds(5);
     options.GroupName = "DEFAULT_GROUP";
     options.DataIds = ["shared.json", "my-service.json"];   // later overrides earlier
-    options.Optional = true;
 });
 
 var app = builder.Build();
@@ -35,8 +36,10 @@ The source is appended, so it overrides sources added before it, such as `appset
 JSON, YAML and Java-style `.properties` documents are flattened with the `:` separator, and the raw
 document always remains available under its own data id.
 
-Changes reload the configuration and fire `IOptionsMonitor<T>` and `IOptionsSnapshot<T>` updates
-without a restart.
+When a document changes, the provider merges the values and signals its reload token using the
+existing subscription. An explicit `IConfigurationRoot.Reload()` creates a candidate client and
+replaces the previous client after all subscriptions succeed. A failed replacement throws,
+disposes the candidate and leaves the original data and subscriptions active.
 
 ## Overloads and logging
 
@@ -45,30 +48,36 @@ without a restart.
   applied change are logged without extra wiring.
 - `builder.Configuration.AddNacosConfiguration(...)` is for cases without a host. Pass
   `options.LoggerFactory` if you want the source's warnings to be visible.
-- All overloads accept either a configuration delegate or an `IConfigurationSection`; the section
-  must already be populated when the source is added.
+- Both builders accept a configuration delegate or an `IConfigurationSection`. The section must
+  already be populated when the source is added.
 
-The configuration provider owns its own Nacos client rather than reusing the dependency-injection
-client, because configuration is read while the container is still being built.
+## Client ownership
+
+Each provider owns a Config-only client and its subscriptions. Building configuration can supply
+settings for a separate host client registered with `AddNacos`. The two clients may use different
+clusters, credentials and timeouts. If the host also uses Config, budget for two Config connections
+and potentially two logins. The host's readiness check observes only its own client. Disposing a
+configuration root closes its providers' clients. The container owns the host client.
 
 ## Options
 
-`NacosConfigurationSourceOptions` provides:
+In 0.3.0, move `ServerAddresses`, `Namespace`, `UserName`, `Password`, `LocalCacheDirectory`
+and `Optional` under `Client` on `NacosConfigurationSourceOptions` or in your source section.
 
 | Property | Default | Notes |
 | --- | --- | --- |
-| `ServerAddresses` | empty | Required. One or more Nacos server addresses. |
-| `Namespace` | `"public"` | Namespace (tenant) the data ids are read from. |
+| `Client` | `new NacosOptions()` | Configure `ServerAddresses` or `Endpoint`. Supports TLS, port offsets, authentication, timeouts and cache settings. |
 | `GroupName` | `"DEFAULT_GROUP"` | Group the data ids belong to. |
-| `DataIds` | empty | Required. Applied in order; later data ids override earlier ones. |
-| `Optional` | `false` | When `true`, an unreachable server is tolerated at startup. When `false`, a failed initial read aborts startup. |
-| `LocalCacheDirectory` | `null` | Directory for failover snapshots; the last known value is served when the server is unreachable. |
-| `UserName` / `Password` | `null` | Credentials for a secured Nacos server. |
+| `DataIds` | empty | Required. Later data ids override earlier ones. |
 | `LoggerFactory` | `null` | Logger factory for provider diagnostics. |
+
+`Client.Optional` defaults to `false`. Set it to `true` to tolerate missing subscriptions during the
+first load. Explicit replacement still requires a successful load. Supply `Client.AuthProvider`,
+`Client.Config.EncryptionProviders` and `LoggerFactory` in code.
 
 ## Documentation
 
-- [Quick start](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/quickstart.md#6-use-nacos-as-an-iconfiguration-source)
+- [Quick start](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/quickstart.md)
 - [Configuration reference](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/configuration.md#nacosconfigurationsourceoptions)
 - [FAQ](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/faq.md)
 

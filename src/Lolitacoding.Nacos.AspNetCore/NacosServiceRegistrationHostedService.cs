@@ -13,9 +13,8 @@ namespace Lolitacoding.Nacos.AspNetCore;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Registration is bound to the host's lifetime rather than to the first request so the instance
-/// exists before traffic arrives, and so an application that never receives a request is still
-/// discoverable.
+/// Registration follows the host's lifetime so an application that has yet to receive a
+/// request is still discoverable.
 /// </para>
 /// <para>
 /// The actual registration runs on <see cref="IHostApplicationLifetime.ApplicationStarted"/> rather
@@ -34,12 +33,8 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
     private readonly ILogger<NacosServiceRegistrationHostedService> _logger;
     private readonly bool _optional;
 
-    /// <summary>
-    /// Serializes registration and deregistration so shutdown cannot race a still-running startup
-    /// registration and deregister an instance that was not registered yet.
-    /// </summary>
-    private readonly SemaphoreSlim _gate = new(1, 1);
-
+    private CancellationTokenRegistration _started;
+    private Task _registration = Task.CompletedTask;
     private NacosServiceKey? _service;
     private NacosInstance? _instance;
 
@@ -84,7 +79,7 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
     {
         // The callback must not throw: it runs synchronously inside the host's start sequence, so
         // an exception here would abort startup. RegisterAsync captures its own failures instead.
-        _lifetime.ApplicationStarted.Register(
+        _started = _lifetime.ApplicationStarted.Register(
             static state => ((NacosServiceRegistrationHostedService)state!).OnApplicationStarted(),
             this);
 
@@ -94,7 +89,10 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
     /// <inheritdoc />
     public async Task StopAsync(CancellationToken cancellationToken)
     {
-        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
+        // Unregister or wait for the callback to assign its task. A registration already in
+        // progress must finish before we decide whether the instance needs removing.
+        await _started.DisposeAsync().ConfigureAwait(false);
+        await _registration.ConfigureAwait(false);
 
         try
         {
@@ -109,6 +107,7 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
                 .ConfigureAwait(false);
 
             NacosAspNetCoreLog.Deregistered(_logger, _service.ServiceName, _instance.Endpoint);
+            _instance = null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -116,16 +115,12 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
             // ephemeral instance on its own once the connection closes.
             NacosAspNetCoreLog.DeregistrationFailed(_logger, _service?.ServiceName ?? "<unknown>", ex.Message);
         }
-        finally
-        {
-            _gate.Release();
-        }
     }
 
     /// <summary>
     /// Schedules the registration, observing any failure rather than letting it escape.
     /// </summary>
-    private void OnApplicationStarted() => _ = RegisterAsync();
+    private void OnApplicationStarted() => _registration = RegisterAsync();
 
     /// <summary>
     /// Resolves the address and registers the instance.
@@ -133,8 +128,6 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
     /// <returns>A task that completes once registration was attempted.</returns>
     private async Task RegisterAsync()
     {
-        await _gate.WaitAsync(CancellationToken.None).ConfigureAwait(false);
-
         try
         {
             if (_instance is not null)
@@ -160,14 +153,14 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
                 ephemeral: _options.Ephemeral,
                 metadata: BuildMetadata());
 
-            await _client.ConnectAsync(CancellationToken.None).ConfigureAwait(false);
-
+            // Naming records the intent before sending and may register the instance on a
+            // retry or reconnect even if the initial request fails. Stop must undo that intent.
+            _instance = instance;
             await _client
                 .Naming
                 .RegisterInstanceAsync(_service, instance, CancellationToken.None)
                 .ConfigureAwait(false);
 
-            _instance = instance;
             NacosAspNetCoreLog.Registered(_logger, serviceName, instance.Endpoint);
         }
         catch (Exception ex)
@@ -179,21 +172,17 @@ internal sealed class NacosServiceRegistrationHostedService : IHostedService, ID
 
             if (_optional)
             {
-                NacosAspNetCoreLog.RegistrationSkipped(_logger, service, ex.Message);
+                NacosAspNetCoreLog.OptionalRegistrationFailed(_logger, service, ex.Message);
             }
             else
             {
                 NacosAspNetCoreLog.RegistrationFailed(_logger, service, ex.Message);
             }
         }
-        finally
-        {
-            _gate.Release();
-        }
     }
 
     /// <inheritdoc />
-    public void Dispose() => _gate.Dispose();
+    public void Dispose() => _started.Dispose();
 
     /// <summary>
     /// Builds the metadata published with the instance.

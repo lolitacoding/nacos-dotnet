@@ -2,7 +2,8 @@
 
 Service discovery integration for [`Lolitacoding.Nacos`](https://www.nuget.org/packages/Lolitacoding.Nacos)
 and `Microsoft.Extensions.ServiceDiscovery`. It resolves service endpoint names through the Nacos
-registry before HTTP requests are sent.
+registry before HTTP requests are sent. The adapter brings in the main package, including its
+`Lolitacoding.Nacos.Extensions.DependencyInjection` namespace.
 
 ```shell
 dotnet add package Lolitacoding.Nacos.Extensions.ServiceDiscovery
@@ -34,7 +35,7 @@ app.MapGet("/", (IHttpClientFactory factory) => factory.CreateClient("orders").G
 await app.RunAsync();
 ```
 
-A URI may combine a transport scheme with `nacos` using `+`: the leading scheme decides the
+A URI may combine a transport scheme with `nacos` using `+`. The leading scheme decides the
 protocol of the resulting request and `nacos` selects this provider. A bare name such as
 `order-service` also resolves through Nacos by default.
 
@@ -42,11 +43,15 @@ protocol of the resulting request and `nacos` selects this provider. A bare name
 
 `AddNacosServiceDiscovery` installs the Nacos `IServiceEndpointProviderFactory` alongside the
 providers that `AddServiceDiscovery()` registers, so names this provider does not claim still
-resolve the way they would without this package. It also calls `AddNacos()`, which makes the two
-calls order-independent; if an application also calls `AddNacos` with its own options, those
-options are kept.
+resolve the way they would without this package. Configure the main client's server address
+with `AddNacos` or another options source in either registration order.
 
-There are two overloads:
+The adapter requests `NacosModules.Naming` at host startup. Web registration and explicit
+`AddNacosHostedService` selections combine in one hosted service. Config, Lock and AI stay idle
+until selected or used. A standalone service provider activates Naming on the first resolution.
+The default connection failure policy stops startup. Set `NacosOptions.Optional` to let the host
+start during an outage and recover in the background. To require a live Naming connection for
+readiness, explicitly register `AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming)`.
 
 ```csharp
 services.AddNacosServiceDiscovery();                                     // options from configuration

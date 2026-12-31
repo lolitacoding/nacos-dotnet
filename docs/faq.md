@@ -73,6 +73,31 @@ watch events, so a `switch` over the cases is exhaustive, and **runtime async**,
 method is resumed by the runtime instead of a compiler-generated state machine. Both are compiled
 into the packages; a consumer needs the .NET 11 runtime, not a preview flag.
 
+## Which package should I install?
+
+In 0.3.0, `Lolitacoding.Nacos` supplies direct Config, Naming, Lock and AI access as well as
+`AddNacos`, `AddNacosHostedService` and `AddNacosHealthCheck`. The extension methods use
+`Lolitacoding.Nacos.Extensions.DependencyInjection` as their namespace. Remove the previous
+package with that name and rebuild consumers. [Migration to 0.3.0](migration-to-0.3.0.md)
+
+Each of the three adapters brings in the main package. Use `Lolitacoding.Nacos.Extensions.Configuration`
+for an `IConfiguration` source, `Lolitacoding.Nacos.Extensions.ServiceDiscovery` for .NET endpoint
+resolution or `Lolitacoding.Nacos.AspNetCore` for automatic Web instance registration.
+
+## How many connections does one application open?
+
+`AddNacos`, resolving clients and reading local status leave the modules idle. One root client
+shares its server list, authentication and HTTP resources across modules. Each active gRPC module
+has a dedicated connection. For example, a Config read opens only Config, a naming registration
+opens only Naming, and a Skill read uses HTTP. `ConnectAsync()` explicitly opens Config and
+Naming. Use `ConnectModulesAsync(NacosModules.Config)` to preconnect just Config.
+
+The configuration provider owns a separate Config-only client so it can load settings before
+the host container exists. A host doing service discovery alongside it uses one Config connection
+and one Naming connection. A host that also reads Config directly opens a second Config
+connection. The two clients may use different clusters, credentials and authentication sessions.
+Repeated DI registrations within one container share its root client.
+
 ## Which ports does the client use?
 
 The gRPC endpoint is the HTTP port plus **1000** (`8848` → `9848`), matching the official client.
@@ -82,7 +107,8 @@ firewall that allows `8848` but not `9848` produces a connection failure.
 
 ## How do I authenticate?
 
-Set `UserName` and `Password` on `NacosOptions` (or on `NacosConfigurationSourceOptions`):
+Set `UserName` and `Password` on `NacosOptions`. For the configuration provider, these settings
+live on `NacosConfigurationSourceOptions.Client`.
 
 ```csharp
 options.UserName = "nacos";
@@ -134,17 +160,19 @@ correct choice for production.
 
 ## Why does the application fail to start when Nacos is down?
 
-Because `Optional` defaults to `false`. This is deliberate: an application that silently starts
-without the settings it was told to load is usually worse off than one that refuses to start.
+`AddNacos` alone registers clients and options. Network failures can affect startup when you
+preconnect modules with `AddNacosHostedService`, load a configuration provider, register a Web
+instance or enable service discovery. Web registration and service discovery both request
+Naming at startup and share its connection. The default `Optional = false` makes a failed
+preconnection stop startup.
 
-Set `Optional = true` to tolerate an unreachable server:
+Set `Optional = true` on the host's `NacosOptions` to allow background recovery. The configuration
+source has its own `Client.Optional` setting for initial loading. Cached configuration and
+service lists can be served while a server is unreachable if snapshots are available.
 
-```csharp
-options.Optional = true;
-```
-
-The client then connects in the background, keeps retrying with exponential backoff, and serves
-configuration and service lists from its local cache in the meantime.
+Concurrent first callers share an initialization attempt per module. A caller's cancellation
+ends its own wait. Client shutdown and `ConnectionTimeout` bound the shared attempt. A failed
+initialization can be tried again on a later call.
 
 ## What is the difference between `Optional` and the reconnect settings?
 
@@ -155,16 +183,30 @@ just fails fast if the server was never reachable in the first place.
 
 ## How does a health check know whether the client is connected?
 
-Read `client.Config.ServerStatus` or `client.Naming.ServerStatus`. Both return a
-`NacosServerStatus`: `Up` when that client's connection is established and the handshake completed,
-`Down` otherwise. The value comes from the transport's own state, so a readiness probe costs nothing
-and never blocks on the network; there is no request to time out.
+Use `client.GetServerStatus(NacosModules.Naming)` to inspect one of Config, Naming or Lock.
+`client.Config.ServerStatus` and `client.Naming.ServerStatus` expose the corresponding state.
+`Up` means the connection is usable. A module that has yet to connect or has lost its connection
+reports `Down`. Reading the status sends no network requests.
 
-These are the counterparts of the Java client's `getServerStatus()`, which returns the strings
-`UP`/`DOWN`; the mapping is direct. `Up` says the connection is usable — it does not promise that a
-particular configuration exists or that every request will succeed, so a caller that needs an
-authoritative answer should still read the value it depends on. The AI registry and the lock client
-open their own connections lazily and are not covered by these two properties.
+For health checks, register the required modules explicitly. Here the application requires
+Naming for readiness and can tolerate a Config disconnect after startup.
+
+```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
+builder.Services.AddNacosHostedService(NacosModules.Config | NacosModules.Naming);
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
+```
+
+Activate each required module before using readiness to gate traffic. The check itself only
+reads the host client's state, and defaults to `Unhealthy` when any selected module is down.
+The configuration provider's load and individual document availability are separate concerns.
+An empty selection, unknown flags or AI are invalid. HTTP-only AI resources can be healthy
+without a gRPC connection. A Worker can send results to `IHealthCheckPublisher`.
+[Worker example](../samples/Sample.ConfigConsole/Program.cs)
 
 ## How do I point the client at an address server?
 
@@ -180,10 +222,10 @@ var options = new NacosOptions
 
 The client requests `http://address-server.example.com:8080/nacos/serverlist` — the port, context
 path and resource name are configurable — expects one Nacos server per line, and dials the servers
-it is given. Seeding runs in the background, so creating a client never blocks on the endpoint; the
-first connect waits up to `ConnectionTimeout` for the list and then fails with a message that names
-the address server. The list is afterwards polled every `EndpointRefreshInterval` (30 s by default),
-and a change is applied at most once every 30 s.
+it is given. The first operation or preconnection starts seeding, including when the operation
+uses AI over HTTP. The first connection waits up to `ConnectionTimeout` for the list and then
+fails with a message that names the address server. The client polls the list every
+`EndpointRefreshInterval` (30 s by default) and applies changes at most once every 30 s.
 
 `Endpoint` replaces `ServerAddresses`: if both are set, the configured addresses are ignored and a
 warning (event 1008) is logged. A published line may be `host`, `host:port` or
@@ -206,9 +248,9 @@ It waits for the connection instead of failing against one that is momentarily a
 the wait, and the wait ends with the **first** attempt the recovery makes. If that attempt
 succeeds, the request is sent; if the server refuses it, the request fails with
 `NacosConnectionException` right away, so a caller with a local copy is not held any longer than the
-attempt took. Two cases do not wait at all: a client that has **never** connected, because there is
-no connection to wait for (that is `Optional`'s fail-fast startup), and a request that arrives after
-a reconnect attempt was already refused, because the outage is then not a blip to sit out.
+attempt took. A request skips the recovery wait after a refused reconnect or while the initial
+background connection is still pending under `Optional`. The first use of an idle module waits
+for that module's own initial connection attempt.
 
 ## What is the difference between `WatchAsync` and `ListenAsync`?
 
@@ -353,7 +395,6 @@ var options = new NacosOptions { ServerAddresses = ["http://127.0.0.1:8848"] };
 options.Config.EncryptionProviders.Add(new MyAesEncryptionProvider());
 
 await using NacosClient client = NacosClient.Create(options);
-await client.ConnectAsync();
 
 var key = new NacosConfigKey("cipher-AES-db.json", NacosConstants.DefaultGroup);
 await client.Config.PublishConfigAsync(key, connectionString, contentType: "text");
@@ -463,6 +504,10 @@ failure rules.
 Add the integration and use a service name as the request URI's host:
 
 ```csharp
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Lolitacoding.Nacos.Extensions.ServiceDiscovery;
+using Microsoft.Extensions.DependencyInjection;
+
 builder.Services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
 builder.Services.AddNacosServiceDiscovery();
 
@@ -477,11 +522,10 @@ it benefits from the same in-memory and on-disk failover.
 
 ## How do I run Nacos with Aspire for local development?
 
-The Aspire hosting and client integrations live in the separate
-[`lolitacoding/aspire`](https://github.com/lolitacoding/aspire) repository. Add
-`Lolitacoding.Aspire.Hosting.Nacos` to the AppHost and `Lolitacoding.Aspire.Nacos` to each service,
-then read [the Nacos guide](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md) for
-ports, persistence and authentication.
+Use `Lolitacoding.Aspire.Hosting.Nacos` to start the server in an AppHost. The client integration
+at `a982eeb` references the 0.1.0 DI package. Check its dependencies before adopting it in a
+0.3.0 service. [Aspire Nacos guide](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md)
+· [Migration notes](migration-to-0.3.0.md#aspire-consumers)
 
 ## How do I use multiple namespaces?
 
@@ -505,17 +549,21 @@ connection, credentials and failover list all belong to the options object.
 Add Nacos as a configuration source and bind your own options to a configuration section:
 
 ```csharp
+using Lolitacoding.Nacos.Extensions.Configuration;
+
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = ["http://127.0.0.1:8848"];
+    options.Client.ServerAddresses = ["http://127.0.0.1:8848"];
     options.DataIds = ["my-service.json"];
 });
 
 builder.Services.Configure<MyOptions>(builder.Configuration.GetSection("My"));
 ```
 
-A change to the Nacos document reloads the configuration and fires the reload token, so
-`IOptionsMonitor<MyOptions>` and `IOptionsSnapshot<MyOptions>` update without a restart.
+A change to the Nacos document updates values and fires the reload token on the existing client.
+`IOptionsMonitor<MyOptions>` and new `IOptionsSnapshot<MyOptions>` scopes see the updated values.
+Calling `IConfigurationRoot.Reload()` explicitly builds a candidate client and replaces the
+active one on success. A failed replacement preserves the previous data and subscriptions.
 
 ## Why does my JSON document show up as one key?
 
@@ -530,13 +578,12 @@ can log, so a document that never flattened does not look like a set of keys nob
 
 ## Can I use this with Native AOT or trimming?
 
-Yes, for the core `Lolitacoding.Nacos` package. It is annotated `IsAotCompatible`, uses
-`System.Text.Json` source generation, and contains no reflection-based serialization or runtime code
-generation. The `Sample.Aot` project in this repository is published with `PublishAot=true` in CI,
-and every `IL2xxx`/`IL3xxx` warning is an error.
-
-The DI, configuration, service discovery and ASP.NET Core packages are ordinary
-`Microsoft.Extensions.*` integrations and are not part of the AOT guarantee.
+The main `Lolitacoding.Nacos` package is `IsAotCompatible` and uses `System.Text.Json` source
+generation. CI publishes `Sample.Aot` with trim and AOT warnings as errors. The sample exercises
+`NacosClient.Create`, `AddNacos` with a delegate and with a configuration section, and a health
+check. The section uses explicit mapping. Supply runtime providers such as `AuthProvider` and
+`Config.EncryptionProviders` in code. The AOT guarantee covers the main package.
+[AOT sample](../samples/Sample.Aot/Program.cs)
 
 ## What do the log event id ranges mean?
 
@@ -602,9 +649,10 @@ builder.Services.AddOpenTelemetry()
 
 ## How do I install the stable release?
 
-Run `dotnet add package Lolitacoding.Nacos --version 0.1.0` in a .NET 11 project.
-All five packages are available on NuGet at `0.1.0`. Local builds use MinVer to derive
-their versions from Git tags. See [Releasing](releasing.md) for the version rules.
+Run `dotnet add package Lolitacoding.Nacos` in a .NET 11 project to install the latest stable
+release. When testing the 0.3.0 API before stable availability, select an exact preview or local
+package version with `--version`. Local builds use MinVer to derive versions from Git tags.
+[Releasing](releasing.md)
 
 ## The integration tests need Docker. What does the unit suite cover?
 

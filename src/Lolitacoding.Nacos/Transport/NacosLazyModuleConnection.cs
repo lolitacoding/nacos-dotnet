@@ -1,122 +1,169 @@
+using Lolitacoding.Nacos.Auth;
+using Lolitacoding.Nacos.Internal;
+using Lolitacoding.Nacos.Protocol.Messages;
+using Microsoft.Extensions.Logging;
+
 namespace Lolitacoding.Nacos.Transport;
 
 /// <summary>
-/// Owns the connection of one module and creates it the first time the module is used.
+/// Shares one initial handshake between all callers. Once published, the transport owns
+/// recovery and replay, even while it temporarily has no channel.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Configuration and naming are connected eagerly because nearly every application uses them. The
-/// lock and AI modules are not: an application that only reads configuration would pay for a
-/// handshake, a heartbeat every few seconds and one more socket per cluster node, for a service it
-/// never calls. Creating the connection on first use costs one round trip on a path that is already
-/// about to make a request.
-/// </para>
-/// <para>
-/// Creation is serialised, so concurrent first calls share one connection instead of each opening
-/// their own, and the connection is published only once it is usable. A caller that raced a
-/// shutdown has its connection disposed rather than published, so nothing is leaked.
-/// </para>
-/// </remarks>
 internal sealed class NacosLazyModuleConnection : IAsyncDisposable
 {
-    private readonly Func<CancellationToken, Task<NacosGrpcConnection>> _create;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly Func<NacosGrpcConnection> _create;
+    private readonly Lock _gate = new();
+    private readonly CancellationTokenSource _shutdown = new();
+    private Task<NacosGrpcConnection>? _attempt;
+    private volatile NacosGrpcConnection? _connection;
+    private Task? _restart;
+    private Task? _disposal;
+    private bool _closing;
 
-    private NacosGrpcConnection? _connection;
-    private volatile bool _disposed;
-
-    /// <summary>
-    /// Initializes a new instance of the <see cref="NacosLazyModuleConnection"/> class.
-    /// </summary>
-    /// <param name="create">
-    /// Creates and connects the module's connection. It is called at most once.
-    /// </param>
-    public NacosLazyModuleConnection(Func<CancellationToken, Task<NacosGrpcConnection>> create)
+    public NacosLazyModuleConnection(
+        NacosOptions options,
+        NacosConnectionModule module,
+        IReadOnlyList<NacosServerAddress> servers,
+        INacosChannelFactory channelFactory,
+        TimeProvider timeProvider,
+        ILogger logger,
+        Random? random = null,
+        INacosAuthProvider? authProvider = null,
+        IReadOnlyDictionary<string, string>? extraLabels = null)
     {
-        ArgumentNullException.ThrowIfNull(create);
-
-        _create = create;
+        ServerList = servers as NacosServerList ?? new NacosServerList(servers);
+        _create = () => new NacosGrpcConnection(
+            options, module, ServerList, channelFactory, timeProvider, logger, random, authProvider, extraLabels);
     }
 
-    /// <summary>
-    /// Gets the module's connection, creating it if this is the first call.
-    /// </summary>
-    /// <param name="ct">A token that cancels the creation.</param>
-    /// <returns>The connected connection.</returns>
-    /// <exception cref="ObjectDisposedException">The owner was disposed.</exception>
-    public async Task<NacosGrpcConnection> GetAsync(CancellationToken ct)
+    // The module wires its handlers before first use. Each candidate receives them before setup.
+    public event Func<NacosTransportState, CancellationToken, Task>? Reconnected;
+    public event Func<NacosRequest, CancellationToken, Task<NacosResponse?>>? ServerRequestReceived;
+
+    internal NacosServerList ServerList { get; }
+    public NacosTransportState State => _connection?.State ?? NacosTransportState.Disconnected;
+    public IReadOnlyDictionary<string, bool> ServerAbilities =>
+        _connection?.ServerAbilities ?? System.Collections.Frozen.FrozenDictionary<string, bool>.Empty;
+
+    public Task ConnectAsync(CancellationToken ct)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        NacosGrpcConnection? existing = Volatile.Read(ref _connection);
-        if (existing is not null)
+        ct.ThrowIfCancellationRequested();
+        lock (_gate)
         {
-            return existing;
-        }
-
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-
-        try
-        {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-
-            if (_connection is not null)
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_restart is { IsCompleted: false })
             {
-                return _connection;
+                return _restart.WaitAsync(ct);
             }
 
-            NacosGrpcConnection connection = await _create(ct).ConfigureAwait(false);
-
-            if (_disposed)
+            if (_connection is { RecoveryExhausted: true } connection)
             {
-                // Disposal overtook the creation. The connection was never published, so it is
-                // disposed here instead of being left to a finalizer that does not exist.
-                await connection.DisposeAsync().ConfigureAwait(false);
-                throw new ObjectDisposedException(nameof(NacosLazyModuleConnection));
+                // Keep the published transport and its replay handlers. Only restart on a
+                // deliberate preconnection, never in response to a status query or timer.
+                _restart = connection.ConnectAsync(_shutdown.Token);
+                return _restart.WaitAsync(ct);
             }
 
-            Volatile.Write(ref _connection, connection);
-            return connection;
-        }
-        finally
-        {
-            _gate.Release();
+            return GetAsync(ct);
         }
     }
 
-    /// <inheritdoc />
-    /// <remarks>
-    /// Waiting for the gate means a creation already in flight is finished and disposed rather than
-    /// abandoned half-built. The gate itself is deliberately not disposed: disposing a
-    /// <see cref="SemaphoreSlim"/> that another thread is waiting on would raise from that thread's
-    /// release, turning a shutdown race into a spurious failure.
-    /// </remarks>
-    public async ValueTask DisposeAsync()
+    public async Task<TResponse> RequestAsync<TResponse>(NacosRequest request, CancellationToken ct)
+        where TResponse : NacosResponse
     {
-        if (_disposed)
+        NacosGrpcConnection connection = _connection ?? await GetAsync(ct).ConfigureAwait(false);
+        return await connection.RequestAsync<TResponse>(request, ct).ConfigureAwait(false);
+    }
+
+    public Task<NacosGrpcConnection> GetAsync(CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        Task<NacosGrpcConnection> attempt;
+        lock (_gate)
         {
-            return;
+            ObjectDisposedException.ThrowIf(_closing, this);
+            if (_attempt is null || _attempt.IsFaulted || _attempt.IsCanceled)
+            {
+                _attempt = InitializeAsync(_shutdown.Token);
+            }
+
+            attempt = _attempt;
         }
 
-        _disposed = true;
+        return attempt.WaitAsync(ct);
+    }
 
-        await _gate.WaitAsync().ConfigureAwait(false);
-
-        NacosGrpcConnection? connection;
-
+    private async Task<NacosGrpcConnection> InitializeAsync(CancellationToken ct)
+    {
+        NacosGrpcConnection candidate = _create();
         try
         {
-            connection = _connection;
+            candidate.Reconnected += Reconnected;
+            candidate.ServerRequestReceived += ServerRequestReceived;
+            await candidate.ConnectAsync(ct).ConfigureAwait(false);
+            lock (_gate)
+            {
+                ct.ThrowIfCancellationRequested();
+                ObjectDisposedException.ThrowIf(_closing, this);
+                _connection = candidate;
+            }
+
+            return candidate;
+        }
+        catch
+        {
+            // Also detach from the shared address list when a failed candidate never escaped.
+            await candidate.DisposeAsync().ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    /// <summary>Reject new handshakes while allowing an existing AI publication to be removed.</summary>
+    internal void StopInitializing()
+    {
+        lock (_gate)
+        {
+            if (_connection is null && !_closing)
+            {
+                _closing = true;
+                _disposal = DisposeCoreAsync();
+            }
+        }
+    }
+
+    public ValueTask DisposeAsync()
+    {
+        lock (_gate)
+        {
+            _closing = true;
+            return new ValueTask(_disposal ??= DisposeCoreAsync());
+        }
+    }
+
+    private async Task DisposeCoreAsync()
+    {
+        await _shutdown.CancelAsync().ConfigureAwait(false);
+        if (_restart is { } restart)
+        {
+            await restart.ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        if (_attempt is { } attempt)
+        {
+            // The attempt owns a failed candidate. Its error goes to the waiters, while
+            // shutdown only needs to wait for candidate cleanup to finish.
+            await ((Task)attempt).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+        }
+
+        if (_connection is { } connection)
+        {
             _connection = null;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-
-        if (connection is not null)
-        {
             await connection.DisposeAsync().ConfigureAwait(false);
         }
+
+        Reconnected = null;
+        ServerRequestReceived = null;
+        _attempt = null;
+        _shutdown.Dispose();
     }
 }

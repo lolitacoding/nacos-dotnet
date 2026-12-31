@@ -60,6 +60,12 @@ internal sealed class NacosServerList : IReadOnlyList<NacosServerAddress>
     /// <summary>Gets a value indicating whether an address server may replace this list.</summary>
     public bool IsDynamic { get; }
 
+    /// <summary>Starts the shared address provider on the first operation requiring a server.</summary>
+    internal Action? StartPolling { private get; set; }
+
+    /// <summary>Releases callers waiting for the first address when the provider stops.</summary>
+    internal void StopPolling() => _populated.TrySetCanceled();
+
     /// <summary>Gets where the list comes from, or <see langword="null"/> for a configured list.</summary>
     public string? Source { get; }
 
@@ -148,12 +154,14 @@ internal sealed class NacosServerList : IReadOnlyList<NacosServerAddress>
         CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(timeProvider);
-
+        ct.ThrowIfCancellationRequested();
+        // During shutdown AI publications still use the last known addresses for removal.
         if (Count > 0)
         {
             return;
         }
 
+        StartPolling?.Invoke();
         using var budget = new CancellationTokenSource(timeout, timeProvider);
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, budget.Token);
 
@@ -161,7 +169,7 @@ internal sealed class NacosServerList : IReadOnlyList<NacosServerAddress>
         {
             await _populated.Task.WaitAsync(linked.Token).ConfigureAwait(false);
         }
-        catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+        catch (OperationCanceledException) when (!ct.IsCancellationRequested && budget.IsCancellationRequested)
         {
             throw new NacosConnectionException(BuildTimeoutMessage(timeout));
         }

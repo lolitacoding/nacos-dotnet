@@ -17,7 +17,7 @@ public sealed class NacosConfigurationExtensionsTests
 
         builder.AddNacosConfiguration(options =>
         {
-            options.ServerAddresses = [Server];
+            options.Client.ServerAddresses = [Server];
             options.DataIds = ["app.json"];
         });
 
@@ -30,7 +30,7 @@ public sealed class NacosConfigurationExtensionsTests
         var builder = new ConfigurationBuilder();
 
         Should.Throw<NacosConfigurationException>(() =>
-            builder.AddNacosConfiguration(options => options.ServerAddresses = [Server]));
+            builder.AddNacosConfiguration(options => options.Client.ServerAddresses = [Server]));
     }
 
     [Fact]
@@ -50,7 +50,7 @@ public sealed class NacosConfigurationExtensionsTests
         Should.Throw<NacosConfigurationException>(() =>
             builder.AddNacosConfiguration(options =>
             {
-                options.ServerAddresses = [Server];
+                options.Client.ServerAddresses = [Server];
                 options.DataIds = ["app.json", "   "];
             }));
     }
@@ -63,7 +63,7 @@ public sealed class NacosConfigurationExtensionsTests
         Should.Throw<NacosConfigurationException>(() =>
             builder.AddNacosConfiguration(options =>
             {
-                options.ServerAddresses = [Server];
+                options.Client.ServerAddresses = [Server];
                 options.DataIds = ["app.json"];
                 options.GroupName = " ";
             }));
@@ -75,7 +75,12 @@ public sealed class NacosConfigurationExtensionsTests
         IConfigurationRoot configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Nacos:ServerAddresses:0"] = Server,
+                ["Nacos:Client:ServerAddresses:0"] = Server,
+                ["Nacos:Client:GrpcPortOffset"] = "1135",
+                ["Nacos:Client:RequestTimeout"] = "00:00:08",
+                ["Nacos:Client:AccessToken"] = "test-token",
+                ["Nacos:Client:Tls:ServerCertificateAuthorityFile"] = "trusted.pem",
+                ["Nacos:Client:Config:EnableLocalCache"] = "false",
                 ["Nacos:GroupName"] = "CUSTOM_GROUP",
                 ["Nacos:DataIds:0"] = "app.json",
                 ["Nacos:DataIds:1"] = "override.json",
@@ -84,6 +89,36 @@ public sealed class NacosConfigurationExtensionsTests
 
         var builder = new ConfigurationBuilder();
         builder.AddNacosConfiguration(configuration.GetSection("Nacos"));
+
+        NacosConfigurationSource source = builder.Sources.ShouldHaveSingleItem().ShouldBeOfType<NacosConfigurationSource>();
+        source.Options.GroupName.ShouldBe("CUSTOM_GROUP");
+        source.Options.DataIds.ShouldBe(["app.json", "override.json"]);
+        source.Options.Client.ServerAddresses.ShouldBe([Server]);
+        source.Options.Client.GrpcPortOffset.ShouldBe(1135);
+        source.Options.Client.RequestTimeout.ShouldBe(TimeSpan.FromSeconds(8));
+        source.Options.Client.AccessToken.ShouldBe("test-token");
+        source.Options.Client.Tls.ServerCertificateAuthorityFile.ShouldBe("trusted.pem");
+        source.Options.Client.Config.EnableLocalCache.ShouldBeFalse();
+    }
+
+    [Fact]
+    public void AddNacosConfiguration_ValidatesClientOptionsAndAcceptsAnAddressServer()
+    {
+        var builder = new ConfigurationBuilder();
+        builder.AddNacosConfiguration(source =>
+        {
+            source.Client.Endpoint = "addresses.example.org";
+            source.DataIds = ["app.json"];
+        });
+
+        Should.Throw<NacosConfigurationException>(() => builder.AddNacosConfiguration(source =>
+        {
+            source.Client.ServerAddresses = [Server];
+            source.Client.UserName = "test-user";
+            source.Client.Password = "test-password";
+            source.Client.AccessToken = "test-token";
+            source.DataIds = ["app.json"];
+        }));
 
         builder.Sources.ShouldHaveSingleItem();
     }
@@ -94,7 +129,7 @@ public sealed class NacosConfigurationExtensionsTests
         IConfigurationRoot configuration = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
-                ["Nacos:ServerAddresses:0"] = Server,
+                ["Nacos:Client:ServerAddresses:0"] = Server,
             })
             .Build();
 

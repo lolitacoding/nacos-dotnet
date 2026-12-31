@@ -504,6 +504,30 @@ public sealed class NacosLockClientTests
     }
 
     [Fact]
+    public async Task AcquireAsync_CannotRecreateAWaiterAfterShutdownClearedTheQueue()
+    {
+        var server = new LockTestServer();
+        await using NacosLockClient client = server.CreateClient();
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await client.ConnectAsync(ct);
+
+        // Close after the queue entry was registered but before the first reply reaches the caller.
+        server.OnOperation = request =>
+        {
+            request.LockOperationEnum.ShouldBe("ACQUIRE");
+            _ = client.DisposeAsync().AsTask();
+            return LockTest.Waiting(1);
+        };
+
+        Task<NacosLockResult> acquire = client.AcquireAsync(
+            new NacosLockKey("order-42"),
+            new NacosLockAcquireOptions { WaitTime = TimeSpan.FromSeconds(30) }, ct);
+
+        await Should.ThrowAsync<ObjectDisposedException>(() => acquire.WaitAsync(TimeSpan.FromSeconds(1), ct));
+        server.Operations.ShouldHaveSingleItem();
+    }
+
+    [Fact]
     public async Task Operations_ThrowAfterTheClientIsDisposed()
     {
         var server = new LockTestServer();

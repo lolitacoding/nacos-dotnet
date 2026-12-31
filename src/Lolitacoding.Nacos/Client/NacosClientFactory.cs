@@ -11,26 +11,13 @@ using Microsoft.Extensions.Logging;
 namespace Lolitacoding.Nacos.Client;
 
 /// <summary>
-/// Builds the connected Nacos clients from options.
+/// Assembles one lazy transport per module over a shared address list, HTTP client and auth provider.
 /// </summary>
-/// <remarks>
-/// <para>
-/// Each module gets its own connection. Nacos routes a connection by the <c>module</c> label it
-/// declares during the handshake, and the naming, lock and AI servers discard connections that did
-/// not declare them, so the domains cannot share a single stream. Configuration and naming
-/// therefore talk over separate connections that each carry their own label, ability table and
-/// reconnect lifecycle; the lock connection is created by its client the first time a lock is used.
-/// </para>
-/// <para>
-/// Assembling the graph is the only place that knows how the pieces fit together, which keeps the
-/// clients themselves free of construction concerns and makes them testable in isolation.
-/// </para>
-/// </remarks>
 internal sealed class NacosClientFactory : IAsyncDisposable
 {
     private readonly NacosOptions _options;
-    private readonly NacosGrpcConnection _configConnection;
-    private readonly NacosGrpcConnection _namingConnection;
+    private readonly NacosLazyModuleConnection _configConnection;
+    private readonly NacosLazyModuleConnection _namingConnection;
     private readonly NacosConfigClient _config;
     private readonly NacosNamingClient _naming;
     private readonly NacosLockClient _lock;
@@ -38,17 +25,23 @@ internal sealed class NacosClientFactory : IAsyncDisposable
     private readonly NacosEndpointServerListProvider? _endpointProvider;
     private readonly ILogger<NacosClientFactory> _logger;
 
-    private bool _disposed;
+    private readonly HttpClient? _ownedHttpClient;
+    private readonly INacosAuthProvider? _ownedAuthProvider;
+    private readonly NacosBackgroundTasks _pushes;
+    private readonly Lazy<Task> _disposal;
+    private volatile bool _disposed;
 
     private NacosClientFactory(
         NacosOptions options,
-        NacosGrpcConnection configConnection,
-        NacosGrpcConnection namingConnection,
+        NacosLazyModuleConnection configConnection,
+        NacosLazyModuleConnection namingConnection,
         NacosConfigClient config,
         NacosNamingClient naming,
         NacosLockClient @lock,
         NacosAIClient ai,
         NacosEndpointServerListProvider? endpointProvider,
+        HttpClient? ownedHttpClient,
+        INacosAuthProvider? ownedAuthProvider,
         ILogger<NacosClientFactory> logger)
     {
         _options = options;
@@ -59,6 +52,10 @@ internal sealed class NacosClientFactory : IAsyncDisposable
         _lock = @lock;
         _ai = ai;
         _endpointProvider = endpointProvider;
+        _ownedHttpClient = ownedHttpClient;
+        _ownedAuthProvider = ownedAuthProvider;
+        _pushes = new NacosBackgroundTasks(logger);
+        _disposal = new Lazy<Task>(DisposeCoreAsync);
         _logger = logger;
     }
 
@@ -69,17 +66,9 @@ internal sealed class NacosClientFactory : IAsyncDisposable
     public INacosNamingClient Naming => _naming;
 
     /// <summary>Gets the distributed lock client.</summary>
-    /// <remarks>
-    /// Unlike the other modules this one is not connected until it is first used, so returning it
-    /// costs nothing to an application that never takes a lock.
-    /// </remarks>
     public INacosLockClient Lock => _lock;
 
     /// <summary>Gets the AI registry client.</summary>
-    /// <remarks>
-    /// Like the lock client this one is not connected until it is first used, so an application
-    /// that never asks the registry for anything pays nothing for it.
-    /// </remarks>
     public INacosAIClient AI => _ai;
 
     /// <summary>
@@ -95,6 +84,7 @@ internal sealed class NacosClientFactory : IAsyncDisposable
     /// <param name="timeProvider">The clock, or <see langword="null"/> for the system clock.</param>
     /// <param name="loggerFactory">The logger factory.</param>
     /// <param name="random">The random source, for deterministic tests.</param>
+    /// <param name="ownsHttpClient">Whether a supplied HTTP client was created by the DI factory.</param>
     /// <returns>The assembled clients.</returns>
     public static NacosClientFactory Create(
         NacosOptions options,
@@ -102,17 +92,45 @@ internal sealed class NacosClientFactory : IAsyncDisposable
         INacosChannelFactory? channelFactory,
         TimeProvider? timeProvider,
         ILoggerFactory loggerFactory,
-        Random? random = null)
+        Random? random = null,
+        bool ownsHttpClient = false)
     {
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(loggerFactory);
 
-        options.Validate();
+        HttpClient? ownedHttpClient = ownsHttpClient ? httpClient : null;
+        INacosAuthProvider? ownedAuthProvider = null;
+        try
+        {
+            options.Validate();
+            options = options.Snapshot();
+            if (httpClient is null)
+            {
+                ownedHttpClient = httpClient = CreateHttpClient(options.Tls);
+            }
 
-        TimeProvider clock = timeProvider ?? TimeProvider.System;
+            return Assemble(options, httpClient, ownedHttpClient, channelFactory,
+                timeProvider ?? TimeProvider.System, loggerFactory, random, out ownedAuthProvider);
+        }
+        catch
+        {
+            // Module construction has not started any requests yet.
+            ownedAuthProvider?.Dispose();
+            ownedHttpClient?.Dispose();
+            throw;
+        }
+    }
 
-        HttpClient client = httpClient ?? CreateHttpClient(options.Tls);
-
+    private static NacosClientFactory Assemble(
+        NacosOptions options,
+        HttpClient client,
+        HttpClient? ownedHttpClient,
+        INacosChannelFactory? channelFactory,
+        TimeProvider clock,
+        ILoggerFactory loggerFactory,
+        Random? random,
+        out INacosAuthProvider? ownedAuthProvider)
+    {
         // An address server replaces the configured addresses rather than adding to them: the
         // published list is the authority on which nodes exist, so a client that has one does not
         // also dial servers from configuration.
@@ -141,9 +159,8 @@ internal sealed class NacosClientFactory : IAsyncDisposable
                 clock,
                 loggerFactory.CreateLogger<NacosEndpointServerListProvider>());
 
-            // Seeding runs in the background so client creation never blocks on the address
-            // server; the connections wait for the list for as long as their timeout allows.
-            endpointProvider.Start();
+            // Both gRPC and HTTP wait for addresses on first use. Resolving services stays local.
+            servers.StartPolling = endpointProvider.Start;
         }
         else
         {
@@ -156,13 +173,14 @@ internal sealed class NacosClientFactory : IAsyncDisposable
 
         INacosAuthProvider authProvider = NacosAuthProviderFactory.Create(
             options, servers, client, clock, loggerFactory.CreateLogger("Lolitacoding.Nacos.Auth"), random);
+        ownedAuthProvider = options.AuthProvider is null ? authProvider : null;
 
         // One channel factory is shared so a test substitute sees every module, and one auth
         // provider is shared so all connections present the same access token.
         INacosChannelFactory channels =
             channelFactory ?? new GrpcNacosChannelFactory(options.RequestTimeout, options.Tls);
 
-        var configConnection = new NacosGrpcConnection(
+        var configConnection = new NacosLazyModuleConnection(
             options,
             NacosConnectionModule.Config,
             servers,
@@ -172,7 +190,7 @@ internal sealed class NacosClientFactory : IAsyncDisposable
             random,
             authProvider);
 
-        var namingConnection = new NacosGrpcConnection(
+        var namingConnection = new NacosLazyModuleConnection(
             options,
             NacosConnectionModule.Naming,
             servers,
@@ -221,8 +239,8 @@ internal sealed class NacosClientFactory : IAsyncDisposable
             aiSnapshots);
 
         var factory = new NacosClientFactory(
-            options, configConnection, namingConnection, config, naming, @lock, ai, endpointProvider,
-            loggerFactory.CreateLogger<NacosClientFactory>());
+            options, configConnection, namingConnection, config, naming, @lock, ai, endpointProvider, ownedHttpClient,
+            ownedAuthProvider, loggerFactory.CreateLogger<NacosClientFactory>());
 
         // Domain pushes arrive on the connection of the module that owns them; routing them here
         // is what turns a transport-level stream into feature-level notifications.
@@ -232,49 +250,93 @@ internal sealed class NacosClientFactory : IAsyncDisposable
         return factory;
     }
 
-    /// <summary>
-    /// Connects every module's transport.
-    /// </summary>
-    /// <param name="ct">A token that cancels the connection attempts.</param>
-    /// <returns>A task that completes once every handshake finished.</returns>
-    /// <remarks>
-    /// The connections are attempted concurrently so one slow server cannot serialise startup
-    /// behind the other. With <see cref="NacosOptions.Optional"/> set, an unreachable server is
-    /// tolerated on every connection. A module whose connection is opened on first use — the
-    /// distributed lock and the AI registry — is not connected here, because nothing has asked for
-    /// it yet.
-    /// </remarks>
     public Task ConnectAsync(CancellationToken ct = default) =>
-        Task.WhenAll(_configConnection.ConnectAsync(ct), _namingConnection.ConnectAsync(ct));
+        ConnectAsync(NacosModules.Config | NacosModules.Naming, ct);
+
+    public Task ConnectAsync(NacosModules modules, CancellationToken ct = default)
+    {
+        ObjectDisposedException.ThrowIf(_disposed, this);
+        NacosClient.ValidateModules(modules);
+        ct.ThrowIfCancellationRequested();
+
+        var attempts = new List<Task>(4);
+        if (modules.HasFlag(NacosModules.Config))
+        {
+            attempts.Add(_configConnection.ConnectAsync(ct));
+        }
+
+        if (modules.HasFlag(NacosModules.Naming))
+        {
+            attempts.Add(_namingConnection.ConnectAsync(ct));
+        }
+
+        if (modules.HasFlag(NacosModules.Lock))
+        {
+            attempts.Add(_lock.ConnectAsync(ct));
+        }
+
+        NacosAIOptions ai = _options.AI;
+        if (modules.HasFlag(NacosModules.AI) &&
+            (ai.ResolveTransport(ai.PromptTransportMode) != NacosAITransportMode.Http ||
+             ai.ResolveTransport(ai.McpTransportMode) != NacosAITransportMode.Http ||
+             ai.ResolveTransport(ai.AgentTransportMode) != NacosAITransportMode.Http))
+        {
+            attempts.Add(_ai.ConnectAsync(ct));
+        }
+
+        return Task.WhenAll(attempts);
+    }
+
+    internal NacosServerStatus GetServerStatus(NacosModules module) => module switch
+    {
+        NacosModules.Config => _config.ServerStatus,
+        NacosModules.Naming => _naming.ServerStatus,
+        NacosModules.Lock => _lock.ServerStatus,
+        _ => throw new ArgumentOutOfRangeException(nameof(module), module,
+            "Select one module with a local connection state (Config, Naming or Lock)."),
+    };
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
+        Task disposal = _disposal.Value;
+        // A listener may synchronously reload its configuration root, which retires this client.
+        // Shutdown joins that very callback, so only its own wait must be skipped.
+        return _config.IsDeliveringChange && !disposal.IsCompleted ? ValueTask.CompletedTask : new(disposal);
+    }
 
+    private async Task DisposeCoreAsync()
+    {
         _disposed = true;
-
-        _configConnection.ServerRequestReceived -= OnConfigServerRequestAsync;
-        _namingConnection.ServerRequestReceived -= OnNamingServerRequestAsync;
-
-        // The address server poll loop goes first: it can replace the list the connections are
-        // still reading, and there is no reason to keep polling for a client that is shutting down.
-        if (_endpointProvider is { } endpointProvider)
+        try
         {
-            await endpointProvider.DisposeAsync().ConfigureAwait(false);
+            // Cancel all pending handshakes before waiting for any one module to drain.
+            await Task.WhenAll(
+                _pushes.StopAsync(),
+                _config.StopAsync(),
+                _naming.DisposeAsync().AsTask(),
+                _lock.DisposeAsync().AsTask(),
+                _ai.DisposeAsync().AsTask(),
+                _endpointProvider?.DisposeAsync().AsTask() ?? Task.CompletedTask).ConfigureAwait(false);
         }
-
-        // The lock and AI clients dispose their own connection, which only exists if they were ever
-        // used.
-        await _ai.DisposeAsync().ConfigureAwait(false);
-        await _lock.DisposeAsync().ConfigureAwait(false);
-        await _naming.DisposeAsync().ConfigureAwait(false);
-        await _config.DisposeAsync().ConfigureAwait(false);
-        await _namingConnection.DisposeAsync().ConfigureAwait(false);
-        await _configConnection.DisposeAsync().ConfigureAwait(false);
+        finally
+        {
+            try
+            {
+                if (_ownedAuthProvider is IAsyncDisposable asyncProvider)
+                {
+                    await asyncProvider.DisposeAsync().ConfigureAwait(false);
+                }
+                else
+                {
+                    _ownedAuthProvider?.Dispose();
+                }
+            }
+            finally
+            {
+                _ownedHttpClient?.Dispose();
+            }
+        }
     }
 
     /// <summary>
@@ -293,7 +355,7 @@ internal sealed class NacosClientFactory : IAsyncDisposable
                 // The push is answered before the content is fetched. The server only needs to
                 // know the client received the notification, and holding the acknowledgement until
                 // after a round trip would delay every other message on the stream.
-                _ = FetchChangedConfigAsync(notification, ct);
+                _pushes.Run(() => FetchChangedConfigAsync(notification, ct));
                 return new ConfigChangeNotifyResponse { RequestId = notification.RequestId };
 
             case ConfigFuzzyWatchSyncRequest sync:
@@ -332,7 +394,7 @@ internal sealed class NacosClientFactory : IAsyncDisposable
                 // it is applied straight away and acknowledged. The client serialises applications
                 // per service, so the task cannot reorder two pushes for the same service, and the
                 // acknowledgement does not wait for a snapshot write on disk.
-                _ = ApplyServiceChangeAsync(notification, ct);
+                _pushes.Run(() => ApplyServiceChangeAsync(notification, ct));
                 return Task.FromResult<NacosResponse?>(
                     new NotifySubscriberResponse { RequestId = notification.RequestId });
 

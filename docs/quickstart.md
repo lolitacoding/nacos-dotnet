@@ -3,25 +3,29 @@
 This guide takes you from an empty project to a running application that reads configuration from
 Nacos, watches it for changes, and registers itself for service discovery.
 
-> **Target framework:** .NET 11 (`net11.0`). The packages do not target older frameworks.
+> These examples target .NET 11 (`net11.0`) and the 0.3.0 API.
+> [Upgrading from 0.2.x](migration-to-0.3.0.md)
 
 ## 1. Install the packages
 
-| Package | Use it for |
-| --- | --- |
-| `Lolitacoding.Nacos` | Programmatic config and naming clients. No framework dependencies beyond `Microsoft.Extensions.*` abstractions. |
-| `Lolitacoding.Nacos.Extensions.DependencyInjection` | `services.AddNacos(...)`, options binding and lifetime management. |
-| `Lolitacoding.Nacos.Extensions.Configuration` | `builder.Configuration.AddNacosConfiguration(...)` with hot reload. |
-| `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | `AddNacosServiceDiscovery()` for `Microsoft.Extensions.ServiceDiscovery`. |
-| `Lolitacoding.Nacos.AspNetCore` | Automatic instance registration and deregistration. |
+Start with one package. For a console app calling the SDK directly, install the main package.
+An unversioned install selects the latest stable release. To try a 0.3.0 preview or local build,
+append `--version` and the exact version available on your feed.
+[Local package verification](releasing.md#package-verification)
 
 ```bash
 dotnet add package Lolitacoding.Nacos
-dotnet add package Lolitacoding.Nacos.Extensions.DependencyInjection
-dotnet add package Lolitacoding.Nacos.Extensions.Configuration
-dotnet add package Lolitacoding.Nacos.Extensions.ServiceDiscovery
-dotnet add package Lolitacoding.Nacos.AspNetCore
 ```
+
+For an adapter, substitute its package ID in the command. Each adapter brings in the main
+package. Combine adapters as needed, keeping all SDK package versions aligned.
+
+| Package | Use it for |
+| --- | --- |
+| `Lolitacoding.Nacos` | Config, Naming, Lock and AI clients, DI, optional hosted startup and health checks. |
+| `Lolitacoding.Nacos.Extensions.Configuration` | `builder.AddNacosConfiguration(...)` with hot reload. |
+| `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | `AddNacosServiceDiscovery()` for `Microsoft.Extensions.ServiceDiscovery`. |
+| `Lolitacoding.Nacos.AspNetCore` | Automatic instance registration and deregistration. |
 
 The gRPC endpoint of Nacos defaults to the HTTP port plus 1000 (8848 → 9848). Open both ports when
 the server is behind a firewall.
@@ -40,9 +44,8 @@ var options = new NacosOptions
     AppName = "my-service",
 };
 
-// Construction does not connect. Optional = false (the default) makes ConnectAsync fail fast.
+// The first read connects Config. The other modules stay idle.
 await using NacosClient client = NacosClient.Create(options);
-await client.ConnectAsync();
 
 var key = new NacosConfigKey("my-service.json", NacosConstants.DefaultGroup);
 
@@ -64,8 +67,14 @@ copy from its local snapshot. The hash is only sent when that snapshot exists an
 stale hash costs an ordinary read rather than an empty answer. Snapshots are kept by default
 (`NacosConfigOptions.EnableLocalCache`).
 
-Set `Optional = true` to tolerate an unreachable server at startup. The client connects in the
-background and serves configuration and service lists from its local cache until the server returns.
+Reuse the root client for the lifetime of the application. The `await using` scope releases its
+connections and background work. To wait for Config before issuing any requests, use
+`await client.ConnectModulesAsync(NacosModules.Config)`. The parameterless `ConnectAsync()` explicitly
+connects both Config and Naming. Multiple callers share a module's first connection attempt.
+Canceling a wait affects that caller only. Disposing the client cancels pending initialization.
+
+`Optional = true` allows startup to continue during an outage. The client retries in the
+background and can serve cached configuration and service lists when snapshots are available.
 
 Against a server with authentication enabled, supply credentials (`UserName` and `Password`) and the
 client logs in and refreshes the token for you. When the token comes from somewhere else, hand it
@@ -112,9 +121,19 @@ delivered, so a listener only fires when the value actually changed.
 
 ## 4. Register and discover services
 
+A service-only application can use the same construction pattern with Naming as its first
+operation. The registration below opens just Naming. To preconnect it, use
+`await client.ConnectModulesAsync(NacosModules.Naming)` before registration.
+
 ```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Client;
 using Lolitacoding.Nacos.Naming;
 
+await using var client = NacosClient.Create(new NacosOptions
+{
+    ServerAddresses = ["http://127.0.0.1:8848"],
+});
 var service = new NacosServiceKey("order-service", NacosConstants.DefaultGroup);
 var instance = new NacosInstance(
     ipAddress: "10.0.0.5",
@@ -166,49 +185,86 @@ NacosInstance? chosen = balancer.Select(info.HealthyInstances);
 
 ## 5. Dependency injection
 
-```csharp
-using Lolitacoding.Nacos.Extensions.DependencyInjection;
+### Use DI without a host
 
+The main package supplies the `Lolitacoding.Nacos.Extensions.DependencyInjection` namespace.
+This console program resolves a Config client and checks its status without connecting to Nacos.
+
+```csharp
+using Lolitacoding.Nacos.Config;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
+var services = new ServiceCollection();
+services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
+await using var provider = services.BuildServiceProvider();
+INacosConfigClient config = provider.GetRequiredService<INacosConfigClient>();
+Console.WriteLine(config.ServerStatus); // Down until the first operation or preconnection
+```
+
+`AddNacos` registers `NacosClient` and its `INacosConfigClient`, `INacosNamingClient`,
+`INacosLockClient` and `INacosAIClient` singletons. The container owns the root client and
+disposes it at shutdown. Choose one way to supply options.
+
+```csharp
+services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
+services.AddNacos(configuration.GetSection("Nacos")); // map a section at options resolution
+services.AddNacos();                                  // options configured elsewhere
+```
+
+### Preconnect and publish readiness in a Worker
+
+In a Worker project using `Microsoft.Extensions.Hosting`, specify which modules to preconnect at
+startup and which must be connected for readiness. This Worker reports ready through a Config
+outage as long as Naming stays connected. The publisher prints the result to the console.
+
+```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
+using Microsoft.Extensions.Hosting;
+
+HostApplicationBuilder builder = Host.CreateApplicationBuilder(args);
 builder.Services.AddNacos(options =>
 {
     options.ServerAddresses = ["http://127.0.0.1:8848"];
-    options.Namespace = "public";
-    options.AppName = "my-service";
+    options.Optional = true;
 });
+builder.Services.AddNacosHostedService(NacosModules.Config | NacosModules.Naming);
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
+builder.Services.AddSingleton<IHealthCheckPublisher, ConsolePublisher>();
+using IHost host = builder.Build();
+await host.RunAsync();
 
-// Later, anywhere:
-public sealed class MyService(NacosClient nacos)
+public sealed class ConsolePublisher : IHealthCheckPublisher
 {
-    public async Task<string?> ReadAsync(CancellationToken ct)
+    public Task PublishAsync(HealthReport report, CancellationToken cancellationToken)
     {
-        NacosConfigResult result = await nacos.Config.GetConfigAsync(
-            new NacosConfigKey("my-service.json", "DEFAULT_GROUP"), ct);
-
-        return result.Content;
+        Console.WriteLine($"Nacos readiness: {report.Entries["nacos"].Status}");
+        return Task.CompletedTask;
     }
 }
 ```
 
-`AddNacos` registers `NacosClient` and each feature client — `INacosConfigClient`,
-`INacosNamingClient`, `INacosLockClient` and `INacosAIClient` — as singletons, each resolving to the
-instance the shared client holds so a second registration never opens a second connection. It also
-adds a hosted service that connects on startup and closes the connection on shutdown. There are
-three overloads:
+`AddNacos` alone keeps the modules idle at host startup. `AddNacosHostedService()` defaults to
+`NacosModules.None`. Repeated calls combine the selected modules into a single hosted service.
+The default `Optional = false` makes a failed preconnection fail startup.
 
-```csharp
-services.AddNacos(options => { /* configure in code */ });   // delegate
-services.AddNacos(configuration.GetSection("Nacos"));       // bind a section
-services.AddNacos();                                        // configured elsewhere
-```
+The check reads local state for the selected modules. Choose one or more of Config, Naming
+and Lock. An inactive required module reports `Down`, so activate it at startup or explicitly
+before gating traffic. HTTP-only AI resources have no persistent state for this check.
+[Config Worker example](../samples/Sample.ConfigConsole/Program.cs)
 
 ### Service discovery with `Microsoft.Extensions.ServiceDiscovery`
 
-`AddNacosServiceDiscovery()` registers a Nacos endpoint provider alongside the providers
-`AddServiceDiscovery()` installs. A request URI names the service, and the provider replaces its
-host and port with a healthy instance before the request is sent:
+`AddNacosServiceDiscovery()` requests Naming at host startup and adds an endpoint provider to
+the standard discovery pipeline. Configure the host builder before calling `Build()`.
 
 ```csharp
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
 using Lolitacoding.Nacos.Extensions.ServiceDiscovery;
+using Microsoft.Extensions.DependencyInjection;
 
 builder.Services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
 builder.Services.AddNacosServiceDiscovery();
@@ -249,18 +305,21 @@ using Lolitacoding.Nacos.Extensions.Configuration;
 
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = ["http://127.0.0.1:8848"];
-    options.Namespace = "public";
+    options.Client.ServerAddresses = ["http://127.0.0.1:8848"];
+    options.Client.Namespace = "public";
+    options.Client.Optional = true;
     options.GroupName = "DEFAULT_GROUP";
     options.DataIds = ["shared.json", "my-service.json"];   // later overrides earlier
-    options.Optional = true;
 });
 ```
 
-This is the host overload, so the source's diagnostics go through the application's logging without
-any extra wiring: the initial load and every applied change are logged as events `4103` and `4104`.
-Use `builder.Configuration.AddNacosConfiguration(...)` only when no host is involved, and pass
-`options.LoggerFactory` there if you want to see the source's warnings.
+The provider creates its own Config-only client while building configuration. The host can use
+those values to configure a different SDK client. Using Config in both places opens two Config
+connections and may require separate logins. Host readiness observes only the host client.
+
+The host overload routes source diagnostics through the application's logging. The initial load
+and each applied change use events `4103` and `4104`. With a standalone `IConfigurationBuilder`,
+pass `options.LoggerFactory` for diagnostics.
 
 The source is appended, so it overrides sources added before it (for example `appsettings.json`).
 JSON, YAML and Java-style `.properties` documents are flattened with the `:` separator, and the raw
@@ -271,14 +330,18 @@ string? nested = builder.Configuration["App:Greeting"];   // from {"App":{"Greet
 string? raw    = builder.Configuration["my-service.json"]; // the whole document
 ```
 
-Changes reload the configuration and fire `IOptionsMonitor<T>` and `IOptionsSnapshot<T>` updates
-without a restart. See [the configuration reference](configuration.md) for the full option list.
+Remote changes update values and signal reload tokens on the existing subscriptions. An explicit
+`IConfigurationRoot.Reload()` creates a candidate client. Success replaces the previous client,
+and a failed load preserves its data and subscriptions. [Configuration reference](configuration.md)
 
 ## 7. Automatic registration in ASP.NET Core
 
 ```csharp
+using Lolitacoding.Nacos;
 using Lolitacoding.Nacos.AspNetCore;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
 
+WebApplicationBuilder builder = WebApplication.CreateBuilder(args);
 builder.Services.AddNacos(options =>
 {
     options.ServerAddresses = ["http://127.0.0.1:8848"];
@@ -291,18 +354,24 @@ builder.Services.AddNacosServiceRegistration(options =>
     // Ip and Port are inferred from the bound server addresses; override to change them.
     // options.Ip = "10.0.0.5";
     // options.Port = 8080;
-    // options.HealthCheckPath = "/health";
+    // options.HealthCheckPath = "/ready";
 });
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
+WebApplication app = builder.Build();
+app.MapHealthChecks("/ready");
+await app.RunAsync();
 ```
 
-The instance is registered after the server has started and bound its addresses, and deregistered
-during graceful shutdown. `AddNacosServiceRegistration` also registers the Nacos clients, so a
-service that only wants registration does not have to call `AddNacos` separately.
+`AddNacosServiceRegistration` requests Naming, sharing the host's client and startup service
+with service discovery. Once the server signals `ApplicationStarted`, the adapter publishes
+its bound address. It deregisters during graceful shutdown. The application chooses its own
+readiness policy. Here `/ready` reflects the host's Naming connection.
 
 ## 8. Native AOT
 
-The core `Lolitacoding.Nacos` package is annotated `IsAotCompatible` and uses `System.Text.Json`
-source generation throughout. The `Sample.Aot` project in this repository is the proof:
+The main package is `IsAotCompatible`. `Sample.Aot` exercises direct creation, `AddNacos` with
+a delegate and with an explicitly mapped configuration section, and the local health check.
+Supply runtime objects such as `AuthProvider` and `Config.EncryptionProviders` in code.
 
 ```bash
 dotnet publish samples/Sample.Aot -c Release -r win-x64
@@ -319,8 +388,8 @@ Traces and metrics are published under the name `Lolitacoding.Nacos`:
 ```csharp
 using Lolitacoding.Nacos.Diagnostics;
 
-NacosDiagnostics.ActivitySourceName;   // "Lolitacoding.Nacos"
-NacosDiagnostics.MeterName;            // "Lolitacoding.Nacos"
+Console.WriteLine(NacosDiagnostics.ActivitySourceName); // "Lolitacoding.Nacos"
+Console.WriteLine(NacosDiagnostics.MeterName);          // "Lolitacoding.Nacos"
 ```
 
 With OpenTelemetry:
@@ -427,10 +496,14 @@ finally
 }
 ```
 
-The lock connection is opened on first use, so an application that never takes one does not carry a
-connection for it.
+By default the first lock operation opens the Lock connection. To establish it at host startup,
+call `builder.Services.AddNacosHostedService(NacosModules.Lock)`.
 
 ## 11. Use the AI registry
+
+An AI-only application can read a server directly. The default MCP read opens the AI gRPC
+connection. Config, Naming and Lock stay idle. An HTTP-only resource such as a Skill can be
+read without gRPC. Use `AddNacos` alone in a host for the same on-demand behaviour.
 
 `client.AI` reaches the AI registry, the part of Nacos that holds MCP servers, prompts, skills, agent
 specifications and agents. This release covers the MCP server registry — reading a released server,
@@ -439,11 +512,18 @@ skill registry, the agent-specification registry, the A2A agent card registry an
 registry, including the RAD watch that lets an agent be followed by push rather than by polling.
 
 ```csharp
+using Lolitacoding.Nacos;
 using Lolitacoding.Nacos.AI;
+using Lolitacoding.Nacos.Client;
 
+await using var client = NacosClient.Create(new NacosOptions
+{
+    ServerAddresses = ["http://127.0.0.1:8848"],
+});
+CancellationToken cancellationToken = CancellationToken.None;
 // A read is a direct query: it reports what the server holds at that moment. The version is
 // optional — leaving it out asks for the one the server currently serves.
-NacosMcpServerDetail server = await client.AI.Mcp.GetServerAsync("weather", cancellationToken);
+NacosMcpServerDetail server = await client.AI.Mcp.GetServerAsync("weather", ct: cancellationToken);
 
 foreach (NacosMcpTool tool in server.ToolSpec?.Tools ?? [])
 {
@@ -478,7 +558,7 @@ var tools = new NacosMcpToolSpecification
     Tools = [new NacosMcpTool { Name = "forecast", Description = "Tomorrow's weather." }],
 };
 
-string? id = await client.AI.Mcp.ReleaseServerAsync(specification, tools, cancellationToken);
+string? id = await client.AI.Mcp.ReleaseServerAsync(specification, tools, ct: cancellationToken);
 ```
 
 Following a server is a subscription. Nacos pushes configuration and service changes but has no MCP
@@ -583,6 +663,8 @@ rather than as JSON. Reading one therefore needs a reachable HTTP endpoint and d
 connection at all:
 
 ```csharp
+using System.IO.Compression;
+
 NacosSkill skill = await client.AI.Skill.GetSkillAsync(
     "release-notes", label: "stable", ct: cancellationToken);
 
@@ -769,6 +851,8 @@ agent is a versioned resource with metadata, call interfaces and runtime endpoin
 discovered the way the other AI resources are managed.
 
 ```csharp
+using System.Text.Json;
+
 NacosAgentVersionDetail published = await client.AI.Agent.PublishAgentAsync(
     new NacosAgentPublishRequest
     {
@@ -896,8 +980,9 @@ Five things are worth knowing before relying on this:
   removes it from the service the registration used. An endpoint published over HTTP is a record the
   server keeps for the client id: the client heartbeats it, the server expires it after a timeout, and
   a `50404` answer makes every HTTP publication of the process register again.
-- The AI connection is opened on first use, like the lock connection, and carries the `ai` module
-  label plus a per-client `aiClientUuid` that Nacos records with everything the client publishes.
+- The AI gRPC connection carries the `ai` module label and a per-client `aiClientUuid`. To open
+  it at startup, use `AddNacosHostedService(NacosModules.AI)`. This skips the handshake when
+  all configurable resource transports are set to HTTP.
 - A skill and an agent specification are read over HTTP rather than over that connection, so a caller
   that only reads or follows those never opens it. The HTTP path presents the same access token, in
   the `accessToken` header the client OpenAPI reads rather than as a bearer header. An agent card is
@@ -909,6 +994,7 @@ these resources, plus a subscription, in one place.
 ## Next steps
 
 - [Configuration reference](configuration.md) — every option, with defaults.
+- [Migration to 0.3.0](migration-to-0.3.0.md).
 - [Aspire orchestration](https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md) — run Nacos with `Aspire.Hosting`.
 - [Migration from `nacos-sdk-csharp`](migration-from-nacos-sdk-csharp.md).
 - [FAQ](faq.md).

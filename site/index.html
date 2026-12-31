@@ -142,8 +142,8 @@
 {
     ServerAddresses = [<span class="tok-str">"http://127.0.0.1:8848"</span>]
 };
-<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);
-<span class="tok-key">await</span> client.ConnectAsync();
+<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);<!-- before-0.3 -->
+<span class="tok-key">await</span> client.ConnectAsync();<!-- /before-0.3 -->
 
 <span class="tok-key">var</span> key = <span class="tok-key">new</span> <span class="tok-type">NacosConfigKey</span>(
     <span class="tok-str">"appsettings.json"</span>, NacosConstants.DefaultGroup);
@@ -174,8 +174,8 @@ Console.WriteLine(result.Exists ? result.Content : <span class="tok-str">"尚未
 {
     ServerAddresses = [<span class="tok-str">"http://127.0.0.1:8848"</span>]
 };
-<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);
-<span class="tok-key">await</span> client.ConnectAsync();
+<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);<!-- before-0.3 -->
+<span class="tok-key">await</span> client.ConnectAsync();<!-- /before-0.3 -->
 
 <span class="tok-com">// 读取配置，通过 result.Exists 判断是否存在。</span>
 <span class="tok-key">var</span> key = <span class="tok-key">new</span> <span class="tok-type">NacosConfigKey</span>(<span class="tok-str">"appsettings.json"</span>, NacosConstants.DefaultGroup);
@@ -223,8 +223,8 @@ Console.WriteLine(result.Exists ? result.Content : <span class="tok-str">"尚未
 {
     ServerAddresses = [<span class="tok-str">"http://127.0.0.1:8848"</span>]
 };
-<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);
-<span class="tok-key">await</span> client.ConnectAsync();
+<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);<!-- before-0.3 -->
+<span class="tok-key">await</span> client.ConnectAsync();<!-- /before-0.3 -->
 
 <span class="tok-key">var</span> service = <span class="tok-key">new</span> <span class="tok-type">NacosServiceKey</span>(<span class="tok-str">"order-service"</span>, NacosConstants.DefaultGroup);
 
@@ -261,8 +261,8 @@ Console.WriteLine(result.Exists ? result.Content : <span class="tok-str">"尚未
 {
     ServerAddresses = [<span class="tok-str">"http://127.0.0.1:8848"</span>]
 };
-<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);
-<span class="tok-key">await</span> client.ConnectAsync();
+<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);<!-- before-0.3 -->
+<span class="tok-key">await</span> client.ConnectAsync();<!-- /before-0.3 -->
 
 <span class="tok-type">NacosLock</span> nightlyLock = client.Lock.GetLock(
     <span class="tok-key">new</span> <span class="tok-type">NacosLockKey</span>(<span class="tok-str">"nightly-reindex"</span>),
@@ -288,8 +288,8 @@ Console.WriteLine(result.Exists ? result.Content : <span class="tok-str">"尚未
 {
     ServerAddresses = [<span class="tok-str">"http://127.0.0.1:8848"</span>]
 };
-<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);
-<span class="tok-key">await</span> client.ConnectAsync();
+<span class="tok-key">await using var</span> client = <span class="tok-type">NacosClient</span>.Create(options);<!-- before-0.3 -->
+<span class="tok-key">await</span> client.ConnectAsync();<!-- /before-0.3 -->
 
 <span class="tok-com">// MCP：服务器当前提供的工具、资源与端点。</span>
 <span class="tok-type">NacosMcpServerDetail</span> server = <span class="tok-key">await</span> client.AI.Mcp.GetServerAsync(<span class="tok-str">"weather"</span>);
@@ -318,7 +318,10 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
   <section class="section" id="packages">
     <div class="wrap">
       <h2>NuGet 包</h2>
-      <p>五个包均已发布 0.2.0 正式版。选择包名查看安装命令和依赖项。Aspire 集成由 <a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">独立仓库</a> 提供。</p>
+      <p>稳定版 <span>v0.2.0</span>。选择包名查看安装命令和依赖项。Aspire 集成由 <a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">独立仓库</a> 提供。</p>
+      <!-- since-0.3
+      <p>四个包按需安装。三个适配包各自引入主包，可单独使用。升级时移除旧 DI 包并重新编译，详见<a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md">迁移指南</a>。</p>
+      -->
       <div class="table-wrap">
         <table class="packages">
           <caption class="sr-only">NuGet 包列表</caption>
@@ -329,15 +332,17 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
           <tbody>
             <tr>
               <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos/0.2.0"><code>Lolitacoding.Nacos</code></a><span class="pkg-note">核心</span></th>
-              <td>协议、传输、Config / Naming / Lock / AI 客户端。</td>
+              <td>协议、传输、Config / Naming / Lock / AI 客户端。<!-- since-0.3 按需连接。<code>AddNacos(...)</code> 注册客户端，<code>AddNacosHostedService(...)</code> 指定启动预连接模块，<code>AddNacosHealthCheck(...)</code> 按独立策略读取本地状态。Worker 可通过 <code>IHealthCheckPublisher</code> 输出结果。--></td>
             </tr>
+            <!-- before-0.3 -->
             <tr>
               <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.DependencyInjection/0.2.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>DependencyInjection</code></a></th>
               <td><code>AddNacos(...)</code>、选项绑定与校验、生命周期管理。</td>
             </tr>
+            <!-- /before-0.3 -->
             <tr>
               <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.Configuration/0.2.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>Configuration</code></a></th>
-              <td><code>AddNacosConfiguration(...)</code> 配置提供程序，带变更令牌与热更新。</td>
+              <td><code>AddNacosConfiguration(...)</code> 配置提供程序，带变更令牌与热更新。<!-- since-0.3 配置源独立持有客户端，只连接 Config。--></td>
             </tr>
             <tr>
               <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.ServiceDiscovery/0.2.0"><code>Lolitacoding.Nacos.<wbr>Extensions.<wbr>ServiceDiscovery</code></a></th>
@@ -345,7 +350,7 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
             </tr>
             <tr>
               <th scope="row"><a href="https://www.nuget.org/packages/Lolitacoding.Nacos.AspNetCore/0.2.0"><code>Lolitacoding.Nacos.AspNetCore</code></a></th>
-              <td>ASP.NET Core 实例自动注册与注销，使用 <code>AddNacosHealthCheck()</code> 检查连接就绪状态。</td>
+              <td>根据 ASP.NET Core 实际监听地址自动注册实例，停止时注销。<!-- before-0.3 -->使用 <code>AddNacosHealthCheck()</code> 检查连接就绪状态。<!-- /before-0.3 --></td>
             </tr>
           </tbody>
         </table>
@@ -379,15 +384,15 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
   <section class="wrap section" id="docs">
     <h2>开发文档</h2>
     <ul class="doc-list">
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/quickstart.md">快速开始<span>配置、服务发现、分布式锁与 AI</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/configuration.md">配置参考<span>每一个选项与默认值</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/samples/Sample.OpenTelemetry/README.md">OpenTelemetry 示例<span>双服务调用、热更新、链路与指标</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/performance.md">性能基线<span>负载均衡、真实服务端测量与复现命令</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/java-parity.md">Java SDK 兼容性<span>接口覆盖、语义差异与后续事项</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/quickstart.md">快速开始<span>配置、服务发现、分布式锁与 AI</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/configuration.md">配置参考<span>每一个选项与默认值</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/samples/Sample.OpenTelemetry/README.md">OpenTelemetry 示例<span>双服务调用、热更新、链路与指标</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/performance.md">性能基线<span>负载均衡、真实服务端测量与复现命令</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/java-parity.md">Java SDK 兼容性<span>接口覆盖、语义差异与后续事项</span></a></li>
       <li><a href="https://github.com/lolitacoding/aspire/blob/main/docs/nacos.md">Aspire 编排<span>AppHost 与客户端两侧</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-from-nacos-sdk-csharp.md">从 nacos-sdk-csharp 迁移<span>API 对照表</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/faq.md">FAQ<span>版本、失败与边界情况</span></a></li>
-      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/protocol-notes.md">协议笔记<span>每个字段的上游出处</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/migration-from-nacos-sdk-csharp.md">从 nacos-sdk-csharp 迁移<span>API 对照表</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/faq.md">FAQ<span>版本、失败与边界情况</span></a></li>
+      <li><a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/docs/protocol-notes.md">协议笔记<span>每个字段的上游出处</span></a></li>
     </ul>
   </section>
 </main>
@@ -401,7 +406,7 @@ Console.WriteLine(<span class="tok-str">$"{skill.Version} ({skill.Md5}), {skill.
     <nav class="footer-nav" aria-label="页脚导航">
       <a href="https://github.com/lolitacoding/nacos-dotnet">源码</a>
       <a href="https://github.com/lolitacoding/nacos-dotnet/issues">问题反馈</a>
-      <a href="https://github.com/lolitacoding/nacos-dotnet/blob/main/LICENSE">Apache-2.0</a>
+      <a href="https://github.com/lolitacoding/nacos-dotnet/blob/v0.2.0/LICENSE">Apache-2.0</a>
     </nav>
     <p class="footer-note">© 2026 Lolitacoding · 本项目由社区独立维护，Nacos 商标归其权利人所有。</p>
   </div>

@@ -10,10 +10,8 @@ namespace Lolitacoding.Nacos.Extensions.ServiceDiscovery;
 /// Registers Nacos-backed service discovery with a dependency injection container.
 /// </summary>
 /// <remarks>
-/// The registration adds the Nacos provider alongside the providers
-/// <c>AddServiceDiscovery</c> installs, rather than replacing them. Keeping the configuration and
-/// pass-through providers means a name the Nacos registry does not know still resolves the way it
-/// would without this package.
+/// This integration requests Naming at host startup. It installs the Nacos provider alongside
+/// the configuration and pass-through providers from <c>AddServiceDiscovery</c>.
 /// </remarks>
 public static class NacosServiceDiscoveryServiceCollectionExtensions
 {
@@ -41,9 +39,8 @@ public static class NacosServiceDiscoveryServiceCollectionExtensions
     /// <returns>The service collection, so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <remarks>
-    /// This overload also ensures the Nacos clients are registered, so an application that only
-    /// resolves services does not have to call <c>AddNacos</c> as well. If it does, that call keeps
-    /// its own options and this one adds nothing.
+    /// This overload registers the shared Nacos client and preconnects Naming. Use
+    /// <c>AddNacos</c> or another options source to configure the server.
     /// </remarks>
     public static IServiceCollection AddNacosServiceDiscovery(
         this IServiceCollection services,
@@ -80,9 +77,7 @@ public static class NacosServiceDiscoveryServiceCollectionExtensions
                 IValidateOptions<NacosServiceDiscoveryOptions>,
                 NacosServiceDiscoveryOptionsValidator>());
 
-        // The provider resolves through the naming client, so registering the core graph here
-        // makes the two calls order-independent and safe to make together.
-        services.AddNacos();
+        services.AddNacosHostedService(NacosModules.Naming);
 
         // Installs the resolution pipeline (the watcher factory, selector and HTTP handler) and
         // the configuration and pass-through providers the Nacos provider sits alongside.

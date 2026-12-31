@@ -1,4 +1,4 @@
-using System.Collections.Concurrent;
+using Lolitacoding.Nacos.Internal;
 using Microsoft.Extensions.Logging;
 
 namespace Lolitacoding.Nacos.Locking;
@@ -23,7 +23,7 @@ namespace Lolitacoding.Nacos.Locking;
 /// is worth. This mirrors the intervals Nacos' own client watchdog uses.
 /// </para>
 /// </remarks>
-internal sealed class NacosLockWatchdog : IDisposable
+internal sealed class NacosLockWatchdog : IAsyncDisposable
 {
     /// <summary>The most frequent renewal allowed, however short the lease is.</summary>
     private static readonly TimeSpan MinimumInterval = TimeSpan.FromSeconds(1);
@@ -41,7 +41,9 @@ internal sealed class NacosLockWatchdog : IDisposable
     private readonly Func<NacosLockHolding, CancellationToken, Task<bool>> _renew;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
-    private readonly ConcurrentDictionary<NacosLockHolding, CancellationTokenSource> _renewals = new();
+    private readonly Lock _gate = new();
+    private readonly Dictionary<NacosLockHolding, CancellationTokenSource> _renewals = [];
+    private readonly NacosBackgroundTasks _tasks;
 
     private bool _disposed;
 
@@ -63,6 +65,7 @@ internal sealed class NacosLockWatchdog : IDisposable
         _renew = renew;
         _timeProvider = timeProvider;
         _logger = logger;
+        _tasks = new NacosBackgroundTasks(logger);
     }
 
     /// <summary>
@@ -77,21 +80,23 @@ internal sealed class NacosLockWatchdog : IDisposable
     {
         ArgumentNullException.ThrowIfNull(holding);
 
-        if (_disposed)
+        lock (_gate)
         {
-            holding.End();
-            return;
+            if (_disposed)
+            {
+                holding.End();
+                return;
+            }
+
+            var renewal = new CancellationTokenSource();
+            if (!_renewals.TryAdd(holding, renewal))
+            {
+                renewal.Dispose();
+                return;
+            }
+
+            _tasks.Run(() => RenewAsync(holding, renewal.Token));
         }
-
-        var renewal = new CancellationTokenSource();
-
-        if (!_renewals.TryAdd(holding, renewal))
-        {
-            renewal.Dispose();
-            return;
-        }
-
-        _ = RenewAsync(holding, renewal);
     }
 
     /// <summary>
@@ -102,10 +107,12 @@ internal sealed class NacosLockWatchdog : IDisposable
     {
         ArgumentNullException.ThrowIfNull(holding);
 
-        if (_renewals.TryRemove(holding, out CancellationTokenSource? renewal))
+        lock (_gate)
         {
-            renewal.Cancel();
-            renewal.Dispose();
+            if (_renewals.Remove(holding, out CancellationTokenSource? renewal))
+            {
+                _tasks.Run(() => CancelAsync(renewal));
+            }
         }
     }
 
@@ -114,21 +121,29 @@ internal sealed class NacosLockWatchdog : IDisposable
     /// Every holder is ended rather than merely stopped: a disposed client has closed the connection
     /// its locks were held over, so the server is about to count every one of them as released.
     /// </remarks>
-    public void Dispose()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
+        lock (_gate)
         {
-            return;
+            _disposed = true;
+            foreach ((NacosLockHolding holding, CancellationTokenSource renewal) in _renewals)
+            {
+                holding.End();
+                _tasks.Run(() => CancelAsync(renewal));
+            }
+
+            _renewals.Clear();
+            return new ValueTask(_tasks.StopAsync());
         }
+    }
 
-        _disposed = true;
-
-        foreach (KeyValuePair<NacosLockHolding, CancellationTokenSource> renewal in _renewals)
+    // Removing a renewal transfers ownership of its source to this task. Cancellation
+    // callbacks may run application code, so let them finish outside the lifecycle lock.
+    private static async Task CancelAsync(CancellationTokenSource renewal)
+    {
+        using (renewal)
         {
-            // The loops notice the cancellation and unregister themselves, which is also what
-            // disposes the source; cancelling here rather than disposing keeps that single owner.
-            renewal.Key.End();
-            renewal.Value.Cancel();
+            await renewal.CancelAsync().ConfigureAwait(false);
         }
     }
 
@@ -148,9 +163,9 @@ internal sealed class NacosLockWatchdog : IDisposable
 
     /// <summary>Renews one holding repeatedly until it is released or lost.</summary>
     /// <param name="holding">The holding.</param>
-    /// <param name="renewal">The source that stops the loop.</param>
+    /// <param name="ct">Stops both the timer and any in-flight renewal.</param>
     /// <returns>A task that completes when the loop ends.</returns>
-    private async Task RenewAsync(NacosLockHolding holding, CancellationTokenSource renewal)
+    private async Task RenewAsync(NacosLockHolding holding, CancellationToken ct)
     {
         try
         {
@@ -158,16 +173,16 @@ internal sealed class NacosLockWatchdog : IDisposable
 
             while (true)
             {
-                await Task.Delay(interval, _timeProvider, renewal.Token).ConfigureAwait(false);
+                await Task.Delay(interval, _timeProvider, ct).ConfigureAwait(false);
 
-                if (!await _renew(holding, CancellationToken.None).ConfigureAwait(false))
+                if (!await _renew(holding, ct).ConfigureAwait(false))
                 {
                     Lost(holding, "the server refused the renewal");
                     return;
                 }
             }
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
             // The lock was released, or the client is shutting down. Both are ordinary.
         }

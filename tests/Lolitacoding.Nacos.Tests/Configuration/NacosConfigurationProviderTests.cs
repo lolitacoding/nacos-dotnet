@@ -23,9 +23,8 @@ public sealed class NacosConfigurationProviderTests
     {
         var options = new NacosConfigurationSourceOptions
         {
-            ServerAddresses = [Unreachable],
+            Client = new NacosOptions { ServerAddresses = [Unreachable], Optional = true },
             DataIds = ["app.json"],
-            Optional = true,
         };
 
         var provider = new NacosConfigurationProvider(options);
@@ -48,7 +47,7 @@ public sealed class NacosConfigurationProviderTests
     {
         var options = new NacosConfigurationSourceOptions
         {
-            ServerAddresses = [Unreachable],
+            Client = new NacosOptions { ServerAddresses = [Unreachable] },
             DataIds = ["app.json"],
         };
 
@@ -65,13 +64,43 @@ public sealed class NacosConfigurationProviderTests
     }
 
     [Fact]
+    public void Reload_OptionalFailure_LeavesTheActiveViewAndTokenIntact()
+    {
+        using var log = new RecordingLoggerFactory();
+        IConfigurationRoot root = new ConfigurationBuilder().AddNacosConfiguration(source =>
+        {
+            source.Client.ServerAddresses = [Unreachable];
+            source.Client.Optional = true;
+            source.DataIds = ["app.json"];
+            source.LoggerFactory = log;
+        }).Build();
+
+        using ((IDisposable)root)
+        {
+            root["held"] = "old-value";
+            var token = root.GetReloadToken();
+
+            Should.Throw<NacosConnectionException>(root.Reload);
+
+            root["held"].ShouldBe("old-value");
+            token.HasChanged.ShouldBeFalse();
+            log.ForEvent(4103).ShouldHaveSingleItem();
+            log.ForEvent(1002).Count(entry => entry.State.Contains(
+                new KeyValuePair<string, object?>("Current", "Shutdown"))).ShouldBe(1);
+        }
+
+        log.Disposed.ShouldBeFalse();
+        log.ForEvent(1002).Count(entry => entry.State.Contains(
+            new KeyValuePair<string, object?>("Current", "Shutdown"))).ShouldBe(2);
+    }
+
+    [Fact]
     public void Dispose_IsIdempotent()
     {
         var options = new NacosConfigurationSourceOptions
         {
-            ServerAddresses = [Unreachable],
+            Client = new NacosOptions { ServerAddresses = [Unreachable], Optional = true },
             DataIds = ["app.json"],
-            Optional = true,
         };
 
         var provider = new NacosConfigurationProvider(options);
@@ -88,9 +117,8 @@ public sealed class NacosConfigurationProviderTests
     {
         var options = new NacosConfigurationSourceOptions
         {
-            ServerAddresses = [Unreachable],
+            Client = new NacosOptions { ServerAddresses = [Unreachable], Optional = true },
             DataIds = ["app.json"],
-            Optional = true,
         };
 
         var provider = new NacosConfigurationProvider(options);
@@ -109,9 +137,8 @@ public sealed class NacosConfigurationProviderTests
         var factory = new RecordingLoggerFactory();
         var options = new NacosConfigurationSourceOptions
         {
-            ServerAddresses = [Unreachable],
+            Client = new NacosOptions { ServerAddresses = [Unreachable], Optional = true },
             DataIds = ["app.json"],
-            Optional = true,
             LoggerFactory = factory,
         };
 

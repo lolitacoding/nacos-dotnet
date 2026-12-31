@@ -42,6 +42,7 @@ internal sealed class NacosEndpointServerListProvider : IAsyncDisposable
     private readonly ILogger _logger;
     private readonly CancellationTokenSource _shutdown = new();
 
+    private readonly Lock _lifecycle = new();
     private Task? _poll;
     private long _lastChangeTicks;
     private bool _disposed;
@@ -131,20 +132,27 @@ internal sealed class NacosEndpointServerListProvider : IAsyncDisposable
     /// </remarks>
     public void Start()
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-
-        _poll ??= Task.Run(() => RunAsync(_shutdown.Token), CancellationToken.None);
+        lock (_lifecycle)
+        {
+            ObjectDisposedException.ThrowIf(_disposed, this);
+            _poll ??= Task.Run(() => RunAsync(_shutdown.Token), CancellationToken.None);
+        }
     }
 
     /// <inheritdoc />
     public async ValueTask DisposeAsync()
     {
-        if (_disposed)
+        lock (_lifecycle)
         {
-            return;
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
         }
 
-        _disposed = true;
+        _servers.StopPolling();
         await _shutdown.CancelAsync().ConfigureAwait(false);
 
         if (_poll is { } poll)
