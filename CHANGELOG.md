@@ -46,15 +46,22 @@ for the assembly, API and configuration changes.
 
 ### CI validation
 
-The [PR workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373) passed
-all eight verification jobs on commit `b53f5af` on 2026-12-31. It completed the 1,170 unit tests,
+The [development PR workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52958534051) passed
+all eight verification jobs on commit `6c61c7a` on 2026-12-31. It completed the 1,170 unit tests,
 149 integration cases, Windows x64 Native AOT publication, four package-pair checks and four
 isolated consumer runs.
 
-The local preview and stable versions above were produced with a MinVer override. Preview and
-stable publication, nuget.org consumer checks and the release Pages deployment remain pending.
+The [preview tag workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52961842439)
+passed all ten jobs, including NuGet publication and the GitHub Release. All four
+`0.3.0-preview.1` packages then passed isolated restore, Release build and runtime checks using
+only nuget.org and a fresh package cache.
 
-## 0.3.0-preview.1 · Unreleased
+For the stable release, the approved API declarations were promoted to the four packages'
+shipped baselines. The resulting Release solution build passed with zero warnings and errors,
+and all 1,170 unit tests passed without skips. The local preview and stable package versions
+above were produced with a MinVer override; published versions come from their release tags.
+
+## [0.3.0-preview.1](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0-preview.1) · 2026-12-31
 
 This preview targets .NET 11 and Nacos 3.x. Remove the standalone DI package and rebuild
 against the main package. Choose startup modules with `AddNacosHostedService`, pass the modules
@@ -62,7 +69,10 @@ required for readiness to `AddNacosHealthCheck` and move configuration source co
 under `Client`. The four locally packed preview packages each passed a single-reference restore,
 build and runtime check. The release preparation passed all eight PR CI verification jobs,
 including 1,170 unit tests, 149 real-server integration cases and Windows x64 Native AOT
-publication. [Migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
+publication. The preview tag workflow also passed all release gates and published the four packages
+and GitHub Release. Each published package passed an isolated restore, Release build and runtime
+check using only nuget.org and a fresh package cache.
+[Migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
 
 ## [0.2.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.2.0) · 2026-12-29
 

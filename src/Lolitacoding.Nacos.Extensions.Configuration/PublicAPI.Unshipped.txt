@@ -1,15 +1,1 @@
 #nullable enable
-Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Client.get -> Lolitacoding.Nacos.NacosOptions!
-Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Client.set -> void
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.LocalCacheDirectory.get -> string?
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.LocalCacheDirectory.set -> void
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Namespace.get -> string!
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Namespace.set -> void
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Optional.get -> bool
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Optional.set -> void
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Password.get -> string?
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.Password.set -> void
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.ServerAddresses.get -> System.Collections.Generic.IList<string!>!
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.ServerAddresses.set -> void
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.UserName.get -> string?
-*REMOVED*Lolitacoding.Nacos.Extensions.Configuration.NacosConfigurationSourceOptions.UserName.set -> void
