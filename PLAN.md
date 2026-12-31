@@ -2,7 +2,7 @@
 
 > 本文档面向 AI 编码助手（Claude Code / Copilot Agent / Cursor 等）。请先通读"全局约定"，再按"里程碑"顺序逐任务执行。每个任务必须满足其"验收标准"后才能进入下一个。
 
-> 当前迭代为 [0.3.0 包结构与客户端接入整理](docs/plan-0.3.0.md)。开发和本地验证已完成，预览及正式发布待执行。下文 v0.1 架构草案及已发布阶段记录保留为历史基线，全局质量约定继续适用。
+> 当前迭代为 [0.3.0 包结构与客户端接入整理](docs/plan-0.3.0.md)。开发、本地验证和远程 CI 已完成，正在执行预览及正式发布流程。下文 v0.1 架构草案及已发布阶段记录保留为历史基线，全局质量约定继续适用。
 
 ## 1. 项目目标
 
@@ -181,7 +181,7 @@ INacosClientFactory / NacosClient
 
 - [x] 完成四包划分、主包 DI/Hosting/健康检查整合、按需连接与配置源重载。[0.3.0 迁移指南](docs/migration-to-0.3.0.md)
 - [x] Release 构建零警告零错误，1,170 项单元测试和既有 CI 矩阵的 149 项集成测试全部通过，覆盖 Nacos 3.0.2、3.2.4、3.3.0。Linux x64 Native AOT、预览及正式版本地四包独立消费和 Pages 离线切换验证通过。[本地验证记录](CHANGELOG.md#local-validation)
-- [ ] 在待发布提交上完成远程 CI，包括 Windows Native AOT。当前 Windows 本机缺少 MSVC 编译工具链。
+- [x] 提交 `b53f5af` 的远程 CI 八项验证全部通过，包括 Windows x64 Native AOT、1,170 项单元测试、149 项集成测试和四包消费验证。[PR 验证流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373)
 - [ ] 执行完整 CI 与预览版、正式版发布流程，核对 NuGet 实际消费及官网索引。[发布流程](docs/releasing.md)
 
 ### 后续（v1 之后）

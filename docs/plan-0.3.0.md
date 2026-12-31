@@ -1,6 +1,6 @@
 # 0.3.0 包结构与客户端接入整理计划
 
-> `0.3.0` 已完成 P0–P4 的开发和本地验证，P5 的发布流程待执行。上一正式版本为 `0.2.0`。
+> `0.3.0` 已完成 P0–P4 的开发、本地验证和远程 CI，正在执行 P5 发布流程。上一正式版本为 `0.2.0`。
 > 下文保留规划时的基线和目标。最终 API、迁移步骤及本地验证结果见[迁移指南](migration-to-0.3.0.md)和[变更记录](../CHANGELOG.md#local-validation)。
 
 ## 1. 版本目标与已确定决策
@@ -241,7 +241,7 @@ AI、Lock 的既有延迟创建路径也纳入检查：创建连接后 `ConnectA
 - [x] bootstrap 配置、所有权和 AOT 路径明确，示例与新接入方式一致。
 - [x] 第 7 节当前版本文档更新完毕，历史发布记录保留。
 - [x] 本地 Release 构建、全量单元测试、既有集成矩阵、Linux x64 Native AOT、四包消费及 Pages 离线切换验证通过。
-- [ ] 待发布提交的远程 CI 与 Windows Native AOT 验证通过。
+- [x] 开发提交 `b53f5af` 的远程 CI 与 Windows Native AOT 验证通过。
 - [x] 预览版和正式版迁移说明完整，外部 Aspire 兼容状态如实记录。
 - [ ] 正式发布使用实际通过的验证结果更新 changelog，站点仅展示已可获取的稳定版本。
 
@@ -267,4 +267,6 @@ AI、Lock 的既有延迟创建路径也纳入检查：创建连接后 `ConnectA
 
 以上集成测试合计 149 项，与既有 CI 五组矩阵一致。首轮 Nacos 3.3.0 基础集成遇到 Docker 未实际映射 HTTP 端口，测试容器已补充端口映射检查与重试，基础组及 Agent 组复测全部通过。
 
-本地包通过 `MinVerVersionOverride` 验证预览及正式版本形态。Windows Native AOT 发布在本机缺少 MSVC 工具链时停止，远程 Windows 门禁和待发布提交的完整 CI 仍待运行。P5 还包括预览发布、官方源消费、正式版 API 基线晋升、正式发布及 Pages 索引验证。
+本地包通过 `MinVerVersionOverride` 验证预览及正式版本形态。Windows Native AOT 使用远程 Windows runner 验证。2026-12-31，提交 `b53f5af` 的八项远程验证全部通过，覆盖 1,170 项单元测试、149 项集成测试、Windows x64 Native AOT 发布、四对包及四个独立消费端。[PR 验证流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373)
+
+P5 还包括预览发布、官方源消费、正式版 API 基线晋升、正式发布及 Pages 索引验证。

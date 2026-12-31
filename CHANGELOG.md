@@ -44,18 +44,25 @@ for the assembly, API and configuration changes.
   single-reference consumer runs. Offline Pages tests verified historical five-package releases,
   four-package releases and retention of the previous site when indexing fails.
 
-The Windows Native AOT job and the remote CI run for the release commit remain pending.
-The local Windows publish reached native compilation and requires the MSVC build tools.
-The versions above were produced with a local MinVer override. Preview and stable publication,
-nuget.org consumer checks and the release Pages deployment remain pending.
+### CI validation
 
-## 0.3.0-preview.1 · Unreleased
+The [PR workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373) passed
+all eight verification jobs on commit `b53f5af` on 2026-12-31. It completed the 1,170 unit tests,
+149 integration cases, Windows x64 Native AOT publication, four package-pair checks and four
+isolated consumer runs.
+
+The local preview and stable versions above were produced with a MinVer override. Preview and
+stable publication, nuget.org consumer checks and the release Pages deployment remain pending.
+
+## 0.3.0-preview.1 · 2026-12-31
 
 This preview targets .NET 11 and Nacos 3.x. Remove the standalone DI package and rebuild
 against the main package. Choose startup modules with `AddNacosHostedService`, pass the modules
 required for readiness to `AddNacosHealthCheck` and move configuration source connection settings
 under `Client`. The four locally packed preview packages each passed a single-reference restore,
-build and runtime check. [Migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
+build and runtime check. The release preparation passed all eight PR CI verification jobs,
+including 1,170 unit tests, 149 real-server integration cases and Windows x64 Native AOT
+publication. [Migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
 
 ## [0.2.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.2.0) · 2026-12-29
 
