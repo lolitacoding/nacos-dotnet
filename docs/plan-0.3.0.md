@@ -1,6 +1,6 @@
 # 0.3.0 包结构与客户端接入整理计划
 
-> `0.3.0` 已完成 P0–P4 的开发、本地验证和远程 CI。P5 的预览发布、官方源四包消费及正式版 API 基线晋升已完成，正在执行正式发布流程。上一正式版本为 `0.2.0`。
+> `0.3.0` 已完成 P0–P5 的开发、验证和发布。[0.3.0 正式版](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0) 已于 2026-12-31 发布；预览版与正式版均通过 NuGet 官方源四包消费，正式版 API 基线、十项标签流水线及官网 0.3.0 线上验收均已完成。
 > 下文保留规划时的基线和目标。最终 API、迁移步骤及本地验证结果见[迁移指南](migration-to-0.3.0.md)和[变更记录](../CHANGELOG.md#local-validation)。
 
 ## 1. 版本目标与已确定决策
@@ -246,7 +246,10 @@ AI、Lock 的既有延迟创建路径也纳入检查：创建连接后 `ConnectA
 - [x] `v0.3.0-preview.1` 标签流水线全部十项任务通过，四包与 GitHub Release 已发布。
 - [x] 预览版四包均已在 NuGet 官方源索引，四个独立消费端使用全新缓存完成还原、Release 构建及运行。
 - [x] 正式版公共 API 已晋升到四份 Shipped 基线，四份 Unshipped 仅保留 `#nullable enable`；Release 构建与 1,170 项单元测试通过。
-- [ ] 正式发布使用实际通过的验证结果更新 changelog，站点仅展示已可获取的稳定版本。
+- [x] `v0.3.0` 指向完整验证通过的 `f7932b4`，十项标签流水线成功，四包、符号包和正式 GitHub Release 已发布。
+- [x] 正式版四包精确版本页面全部可访问，官方源四个独立消费端完成还原、Release 构建与运行，无旧 DI 包或 SDK 版本漂移。
+- [x] Pages 在四包全部索引后自动部署，官网 0.3.0 的 55 项线上检查和浏览器交互验收通过。
+- [x] changelog 使用实际正式发布、官方消费及官网验收结果，保留历史验证和范围限制。
 
 本版不实现 AI/MCP 执行适配、bootstrap 自动共享、统一主动探测、更多 NuGet 拆分或新的客户端池/命名客户端体系。包体、依赖数量和连接数量分别记录，不能将合包宣传成减少所有依赖，也不能将按需连接宣传成完全零对象或零内存开销。
 
@@ -277,4 +280,14 @@ AI、Lock 的既有延迟创建路径也纳入检查：创建连接后 `ConnectA
 随后执行 `tools/test-packages.ps1 -FromNuGet -Version 0.3.0-preview.1`，四包从官方源完成独立消费验收，精确版本页面全部可访问。
 正式版基线晋升后的本地 Release 构建零警告、零错误，1,170 项单元测试全部通过且无跳过。
 
-P5 剩余正式提交的远程 CI、`v0.3.0` 发布、稳定版官方源消费及 Pages 线上验收。
+### 正式发布验收记录
+
+2026-12-31，正式准备提交 `f7932b4` 的[八项 PR 验证](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52967750810)全部通过，[PR #5](https://github.com/lolitacoding/nacos-dotnet/pull/5) 已合并。
+`v0.3.0` 标签指向该提交，其[正式标签流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52970846295)全部十项任务成功，包含 NuGet 发布与正式 GitHub Release。
+独立核对该标签流水线的六份 TRX：1,170 项单元测试、149 项集成测试全部通过，无失败、无跳过；Windows x64 Native AOT、四对包及四个产物消费端验证通过。
+
+四个 `0.3.0` 包的 NuGet 精确版本页面全部返回 HTTP 200。执行 `tools/test-packages.ps1 -FromNuGet -Version 0.3.0`，仅使用 nuget.org 和全新缓存，四个独立消费端均完成还原、Release 构建与运行，构建零警告、零错误；依赖和程序集检查未发现旧 DI 包或 SDK 版本漂移。
+
+[Pages 自动部署](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52972855836)在四包全部索引后成功，随后对[官网](https://lolitacoding.github.io/nacos-dotnet/)执行 55 项线上检查，确认四包链接、两处安装命令、固定 `v0.3.0` 的文档链接、0.3.0 接入说明、静态资源、404、robots 及 sitemap 均正确。浏览器验收确认主题切换、四个代码面板、方向键切换与安装命令复制反馈正常。
+
+P5 发布验收已完成。外部 Aspire 仓库的兼容核查和发布仍按第 7 节记录的跨仓库范围单独处理。
