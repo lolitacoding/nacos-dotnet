@@ -54,7 +54,7 @@ isolated consumer runs.
 The local preview and stable versions above were produced with a MinVer override. Preview and
 stable publication, nuget.org consumer checks and the release Pages deployment remain pending.
 
-## 0.3.0-preview.1 · 2026-12-31
+## 0.3.0-preview.1 · Unreleased
 
 This preview targets .NET 11 and Nacos 3.x. Remove the standalone DI package and rebuild
 against the main package. Choose startup modules with `AddNacosHostedService`, pass the modules
