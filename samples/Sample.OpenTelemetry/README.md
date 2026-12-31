@@ -68,8 +68,11 @@ The console metric exporter runs every 10 seconds. Inspect `nacos.client.request
 `nacos.client.request.duration`, `nacos.client.pushes` and `nacos.client.connection.state.changes`.
 The default resource service name is `sample-gateway` and `OTEL_SERVICE_NAME` overrides it.
 
-When Nacos stops, `/ready` returns 503 after the clients detect the lost connection. It returns
-200 after both shared connections recover. `/health` reports that the process is running.
+Registration and discovery request Naming through the same hosted service. The gateway also
+preconnects Config for `/configuration`. Each configuration provider has its own Config connection.
+Both hosts allow an initial outage with `Optional = true`. Their `/ready` checks require only Naming
+and return 503 while Naming is down, then 200 when it recovers. A Config outage alone leaves
+readiness healthy and the provider keeps its last values. `/health` reports process liveness.
 
 ## Export to a collector
 

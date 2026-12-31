@@ -6,6 +6,7 @@ on:
     paths:
       - 'site/**'
       - 'tools/sync-site.ps1'
+      - 'tools/test-sync-site.ps1'
       - '.github/workflows/pages.yml'
   workflow_run:
     workflows: [CI]
@@ -40,7 +41,11 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Resolve the stable version available for all five packages
+      - name: Verify Pages version selection and package transitions offline
+        shell: pwsh
+        run: ./tools/test-sync-site.ps1
+
+      - name: Wait for the stable tag's complete NuGet package set
         shell: pwsh
         env:
           RELEASE_TAG: ${{ github.event.release.tag_name || github.event.workflow_run.head_branch }}

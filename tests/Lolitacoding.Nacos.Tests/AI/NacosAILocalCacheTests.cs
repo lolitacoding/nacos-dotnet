@@ -5,6 +5,7 @@ using Lolitacoding.Nacos.Internal;
 using Lolitacoding.Nacos.Protocol;
 using Lolitacoding.Nacos.Transport;
 using Microsoft.Extensions.Logging.Abstractions;
+using Microsoft.Extensions.Time.Testing;
 
 namespace Lolitacoding.Nacos.Tests.AI;
 
@@ -190,6 +191,91 @@ public sealed class NacosAILocalCacheTests : IDisposable
         (await subscription.NextAsync(Timeout)).VersionDetail!.Version.ShouldBe("1.0.0");
     }
 
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task DisposeAsync_CancelsAndJoinsRefreshesEvenAfterTheLastSubscriberLeft(
+        bool mcp, bool unsubscribe)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider();
+        var started = new TaskCompletionSource<CancellationToken>(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reads = 0;
+
+        async Task ReadAsync(CancellationToken token)
+        {
+            if (Interlocked.Increment(ref reads) > 1)
+            {
+                started.TrySetResult(token);
+                await release.Task.WaitAsync(Timeout, ct);
+            }
+        }
+
+        var (cache, source) = CreateSubscription(mcp, clock, ReadAsync);
+        await using var subscription = source.GetAsyncEnumerator(ct);
+        (await subscription.MoveNextAsync()).ShouldBeTrue();
+        clock.Advance(Interval);
+        CancellationToken refresh = await started.Task.WaitAsync(Timeout, ct);
+        if (unsubscribe)
+        {
+            await subscription.DisposeAsync();
+            refresh.IsCancellationRequested.ShouldBeFalse();
+        }
+
+        Task first = cache.DisposeAsync().AsTask();
+        Task second = cache.DisposeAsync().AsTask();
+        try
+        {
+            refresh.IsCancellationRequested.ShouldBeTrue();
+            first.IsCompleted.ShouldBeFalse();
+            second.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            release.TrySetResult();
+        }
+
+        await Task.WhenAll(first, second).WaitAsync(Timeout, ct);
+        if (!unsubscribe)
+        {
+            (await subscription.MoveNextAsync()).ShouldBeFalse();
+        }
+
+        clock.Advance(Interval);
+        reads.ShouldBe(2);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task DisposeAsync_CancelsTheOpeningReadAndPreventsStartingARefresh(bool mcp)
+    {
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        var clock = new FakeTimeProvider();
+        var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var response = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        int reads = 0;
+
+        Task ReadAsync(CancellationToken token)
+        {
+            Interlocked.Increment(ref reads);
+            started.TrySetResult();
+            return response.Task.WaitAsync(Timeout, token);
+        }
+
+        var (cache, source) = CreateSubscription(mcp, clock, ReadAsync);
+        await using var subscription = source.GetAsyncEnumerator(ct);
+        Task<bool> opening = subscription.MoveNextAsync().AsTask();
+        await started.Task.WaitAsync(Timeout, ct);
+        await cache.DisposeAsync();
+        await Should.ThrowAsync<OperationCanceledException>(() => opening.WaitAsync(Timeout, ct));
+        clock.Advance(Interval);
+        reads.ShouldBe(1);
+    }
+
     // ------------------------------------------------------------------ the client's wiring
 
     [Fact]
@@ -285,10 +371,32 @@ public sealed class NacosAILocalCacheTests : IDisposable
 
     // ------------------------------------------------------------------ helpers
 
+    private static (IAsyncDisposable Cache, IAsyncEnumerable<object?> Source) CreateSubscription(
+        bool mcp, TimeProvider clock, Func<CancellationToken, Task> read)
+    {
+        if (mcp)
+        {
+            var cache = McpCache(null, async (_, _, token) =>
+            {
+                await read(token);
+                return AITest.Server("weather", "1.0.0");
+            }, Interval, clock);
+            return (cache, Subscribe(cache, "weather", "1.0.0"));
+        }
+
+        var prompts = PromptCache(null, async (_, _, _, _, token) =>
+        {
+            await read(token);
+            return new NacosPrompt { PromptKey = "greeting", Template = "Hello" };
+        }, Interval, clock);
+        return (prompts, Subscribe(prompts, "greeting"));
+    }
+
     private static NacosAIResourceCache<NacosPrompt> PromptCache(
         NacosAISnapshotStore? store,
         Func<string, string?, string?, string?, CancellationToken, Task<NacosPrompt>> query,
-        TimeSpan? interval = null) =>
+        TimeSpan? interval = null,
+        TimeProvider? clock = null) =>
         new(new NacosAIResourceCacheOptions<NacosPrompt>
         {
             Query = query,
@@ -301,7 +409,7 @@ public sealed class NacosAILocalCacheTests : IDisposable
             Withdrawn = static _ => { },
             RefreshFailed = static (_, _, _, _) => { },
             RefreshInterval = interval ?? TimeSpan.FromMinutes(1),
-            TimeProvider = TimeProvider.System,
+            TimeProvider = clock ?? TimeProvider.System,
             Logger = NullLogger.Instance,
             Snapshot = NacosAISnapshot<NacosPrompt>.Create(
                 store, NacosAISnapshotStore.PromptKind, NacosJsonContext.Default.NacosPrompt),
@@ -309,11 +417,13 @@ public sealed class NacosAILocalCacheTests : IDisposable
 
     private static NacosMcpServerCache McpCache(
         NacosAISnapshotStore? store,
-        Func<string, string?, CancellationToken, Task<NacosMcpServerDetail>> query) =>
+        Func<string, string?, CancellationToken, Task<NacosMcpServerDetail>> query,
+        TimeSpan? interval = null,
+        TimeProvider? clock = null) =>
         new(
             query,
-            TimeSpan.FromMinutes(1),
-            TimeProvider.System,
+            interval ?? TimeSpan.FromMinutes(1),
+            clock ?? TimeProvider.System,
             NullLogger.Instance,
             NacosAISnapshot<NacosMcpServerDetail>.Create(
                 store, NacosAISnapshotStore.McpKind, NacosJsonContext.Default.NacosMcpServerDetail));

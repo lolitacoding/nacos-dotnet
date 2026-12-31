@@ -423,8 +423,9 @@ internal sealed class NacosAgentEndpointPublicationManager :
                     await SendDeregisterAsync(publication, CancellationToken.None)
                         .ConfigureAwait(false);
                 }
-                catch (NacosException ex)
+                catch (Exception ex) when (ex is NacosException or ObjectDisposedException or OperationCanceledException)
                 {
+                    // Shutdown can cancel discovery or the first handshake before this endpoint is sent.
                     NacosAILog.AgentEndpointsDeregisterFailed(
                         _logger, publication.AgentName, publication.Protocol, ex.Message);
                 }

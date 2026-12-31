@@ -27,7 +27,7 @@ namespace Lolitacoding.Nacos.Locking;
 /// asking, which is why the wait belongs to this type and not to the caller.
 /// </para>
 /// </remarks>
-internal sealed class NacosLockCoordinator : IDisposable
+internal sealed class NacosLockCoordinator : IAsyncDisposable
 {
     /// <summary>
     /// How long one attempt at an open-ended wait asks the server to keep the caller queued.
@@ -258,7 +258,7 @@ internal sealed class NacosLockCoordinator : IDisposable
     /// Every lock this client holds is given up, and every renewal is stopped. The connection is
     /// closed by the client itself, which is what tells the server those locks are free.
     /// </remarks>
-    public void Dispose() => _watchdog.Dispose();
+    public ValueTask DisposeAsync() => _watchdog.DisposeAsync();
 
     /// <summary>Gets the locks the calling flow holds, creating the flow's record if it has none.</summary>
     /// <returns>The flow's locks.</returns>

@@ -1,14 +1,16 @@
 # Migration from `nacos-sdk-csharp`
 
-`Lolitacoding.Nacos` is a clean re-implementation, not a fork. The concepts transfer directly, but
-the shape of the API is deliberately different in a few places, and those differences are the ones
-worth reading this page for. Exact type names in other clients vary by version, so treat the
-left-hand column as "the concept you are used to".
+This guide targets `Lolitacoding.Nacos` 0.3.0 for .NET 11. Install the main package for direct
+calls, DI, hosted startup and health checks. The Configuration, ServiceDiscovery and AspNetCore
+adapters each bring in the main package. If the application already references the earlier
+Lolitacoding DI package, remove it and rebuild. [Migration from 0.2.x](migration-to-0.3.0.md)
+
+Exact type names in `nacos-sdk-csharp` vary by version.
 
 | You used (`nacos-sdk-csharp`) | You use now (`Lolitacoding.Nacos`) |
 | --- | --- |
-| `NacosFactory.CreateConfigService(...)` | `NacosClient.Create(options).Config` |
-| `NacosFactory.CreateNamingService(...)` | `NacosClient.Create(options).Naming` |
+| `NacosFactory.CreateConfigService(...)` | `client.Config` on a shared `NacosClient` |
+| `NacosFactory.CreateNamingService(...)` | `client.Naming` on the same client |
 | `INacosConfigService.GetConfigAsync(dataId, group, ct)` | `INacosConfigClient.GetConfigAsync(NacosConfigKey, ct)` |
 | `PublishConfigAsync(dataId, content, group, type, ct)` | `PublishConfigAsync(NacosConfigKey, content, contentType, casMd5, ct)` |
 | `RemoveConfigAsync(dataId, group, ct)` | `RemoveConfigAsync(NacosConfigKey, ct)` |
@@ -18,14 +20,20 @@ left-hand column as "the concept you are used to".
 | `SubscribeAsync(serviceName, callback)` | `SubscribeAsync(NacosServiceKey, clusters, ct)` returning an `IAsyncEnumerable<NacosServiceChange>` |
 | `NacosSdkOptions` / `NacosOptions` | `NacosOptions` |
 | `AddNacosAspNet(...)` | `AddNacosServiceRegistration(...)` |
-| `IConfigurationBuilder.AddNacosConfiguration(...)` | `AddNacosConfiguration(...)` (same name, different options type) |
+| `IConfigurationBuilder.AddNacosConfiguration(...)` | `AddNacosConfiguration(...)` with connection settings under `NacosConfigurationSourceOptions.Client` |
 
 ## One client, one connection per module
 
-The clearest structural change: there is a single entry point, and the client manages the
-connections for you.
+Create one root client per cluster and credential set. Use `await using` to release it after
+the last operation and subscription.
 
 ```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Client;
+using Lolitacoding.Nacos.Config;
+using Lolitacoding.Nacos.Locking;
+using Lolitacoding.Nacos.Naming;
+
 await using NacosClient client = NacosClient.Create(new NacosOptions
 {
     ServerAddresses = ["http://127.0.0.1:8848"],
@@ -36,16 +44,48 @@ INacosNamingClient naming = client.Naming;
 INacosLockClient @lock = client.Lock;
 ```
 
-Under the hood the client opens one gRPC connection per module. Nacos routes a connection by the
-`module` label it declares during the handshake, and the naming, lock and AI servers discard
-connections that did not declare them, so configuration and naming cannot share a stream.
+Retrieving the module clients leaves them idle. The first operation opens the connection it
+needs. Each active gRPC module has a distinct `module` label and stream, with shared HTTP and
+authentication resources on the root. HTTP-only AI calls use HTTP directly. To preconnect just
+Naming, use `await client.ConnectModulesAsync(NacosModules.Naming)`. Calling `ConnectAsync()` explicitly
+preconnects both Config and Naming.
 
-Configuration and naming are connected when the client is; the lock and AI connections are opened the
-first time one of them is used, so an application that never takes a lock or reads the AI registry
-does not pay for either.
+MCP, Prompt and RAD registry operations support transport selection. Use `Auto` to enable
+fallback on supported reads. [Transport selection](protocol-notes.md#transport-selection-and-http-fallback)
 
-Construct with `NacosClient.Create(...)` — the constructor is private — and dispose it when the
-process exits.
+## Host startup and shutdown
+
+The main assembly provides the DI extensions. The container owns the shared root and disposes
+it on shutdown. Use `AddNacos` alone for on-demand connections. For a Worker that needs a
+connected Naming client before it can serve requests, add explicit startup and readiness.
+
+```csharp
+using Lolitacoding.Nacos;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection;
+
+builder.Services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
+builder.Services.AddNacosHostedService(NacosModules.Naming);
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
+```
+
+The check reads local state and reports an inactive required module as down. Service discovery
+and automatic Web registration both request Naming on the same host client. Web registration
+publishes the bound address after startup and deregisters on graceful shutdown.
+
+The configuration source can run before the container exists. It owns a Config-only client
+with its own connection and authentication. Supply its settings separately from the host's
+`NacosOptions`. [Bootstrap options](migration-to-0.3.0.md#bootstrap-settings)
+
+```csharp
+using Lolitacoding.Nacos.Extensions.Configuration;
+
+builder.AddNacosConfiguration(source =>
+{
+    source.Client.ServerAddresses = ["http://127.0.0.1:8848"];
+    source.DataIds = ["my-service.json"];
+});
+```
 
 ## Coordinates became records
 
@@ -179,15 +219,17 @@ What is worth knowing before using it:
 
 ## Options are validated up front
 
-Options are validated when the client is built, so a missing server address or a half-supplied
-credential pair fails immediately with a `NacosConfigurationException` and a message that names the
-setting. There is no "it connects and then behaves strangely" mode.
+`NacosClient.Create` validates options immediately and reports a missing address or incomplete
+credential pair with `NacosConfigurationException`. DI validates the options when resolved.
+Set `NacosOptions.Ram` for Aliyun MSE AccessKey/SecretKey authentication.
+[Authentication options](configuration.md#authentication)
 
-## Startup tolerance is one switch
+## Startup tolerance
 
-`NacosOptions.Optional` is the single control for tolerating an unreachable server at startup. The
-same switch exists on `NacosConfigurationSourceOptions`, where it decides whether a failed read
-aborts host building. When it is `false` (the default), the client fails fast.
+`NacosOptions.Optional` defaults to `false`, so a failed preconnection stops startup. Set it to
+`true` to allow background recovery. For the source's initial load, set `source.Client.Optional`.
+If an explicit `IConfigurationRoot.Reload()` fails, the provider releases the candidate and
+keeps the current data and subscriptions.
 
 ## Observability and AOT
 
@@ -195,8 +237,8 @@ Two capabilities that the older client does not offer in the same form:
 
 - Traces and metrics are published under `Lolitacoding.Nacos` via `NacosDiagnostics`
   (`ActivitySource` + `Meter`). See the [quick start](quickstart.md#9-observability).
-- The core library is `IsAotCompatible` and free of reflection-based serialization or runtime code
-  generation, so it can be published with Native AOT.
+- The main package supports Native AOT for direct creation and both delegate and section-based
+  `AddNacos` configuration. [AOT sample](../samples/Sample.Aot/Program.cs)
 
 ## What is intentionally not implemented (v1)
 
@@ -204,15 +246,9 @@ Two capabilities that the older client does not offer in the same form:
 - **Publishing prompts, skills and agent specifications from the client.** For those three the client
   surface is the read path, exactly as it is in the official Java client; they are written through the
   Nacos admin API.
-- **Automatic gRPC-to-HTTP AI fallback.** Every AI operation that has a gRPC contract travels over the
-  AI connection, and only a skill and an agent specification — the two the server exposes as HTTP
-  alone — are read over HTTP. See
-  [the protocol notes](protocol-notes.md#transport-selection-and-http-fallback).
 - **`${...}` placeholders in the address-server settings.** `NacosOptions.Endpoint` and its
   companions are used literally. Address-server discovery itself is supported; see
   [address-server discovery](configuration.md#address-server-discovery). The Nacos registry is a
   different thing: `Microsoft.Extensions.ServiceDiscovery` resolves service *names*, not the Nacos
   servers to talk to.
-- **Aliyun MSE AccessKey/SecretKey** authentication. The auth layer leaves room for it, but only
-  user name / password is supported today.
 - Multi-targeting to `netstandard` / .NET 8 and below.

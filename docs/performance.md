@@ -27,6 +27,10 @@ current one completes. The runner includes in-flight completion in elapsed time,
 completed latency, and fails on an exception or a read served by outage fallback. All 12 rows
 completed successfully, and cleanup completed before the report was written.
 
+The runner calls `ConnectAsync(ct)` on each client before warmup. In 0.3.0 that explicit call
+still preconnects Config and Naming. The figures below describe the recorded commit's warm
+operations. First-use connection latency and host startup are outside the measurement window.
+
 | Scenario | Workers | Operations | Operations/s | Mean ms | p50 ms | p95 ms | p99 ms | Max ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Config read, snapshots disabled | 1 | 35,718 | 2,381.19 | 0.420 | 0.392 | 0.607 | 0.796 | 11.697 |
@@ -89,3 +93,26 @@ The six-hour release soak used a 750 ms pause after each batch of 128 iterations
 2,737,024 iterations. Its resource-stability samples are recorded with the release validation.
 
 [Release validation](../PLAN.md#010-发布验证记录)
+
+## 0.3.0 local package measurements
+
+On 2026-12-30, a local Release pack with .NET SDK 11.0.101 used
+`ContinuousIntegrationBuild=true` and `MinVerVersionOverride=0.3.0`. Sizes are the compressed
+archive lengths in bytes. The dependency count is the number of `dependency` elements in
+each package's `net11.0` nuspec group, including centrally pinned transitive dependencies.
+Several packages list the same dependencies, so these counts overlap.
+
+| Package | `.nupkg` bytes | `.snupkg` bytes | Nuspec dependencies |
+| --- | ---: | ---: | ---: |
+| `Lolitacoding.Nacos` | 727,069 | 500,649 | 10 |
+| `Lolitacoding.Nacos.Extensions.Configuration` | 99,551 | 17,017 | 12 |
+| `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | 86,474 | 14,059 | 13 |
+| `Lolitacoding.Nacos.AspNetCore` | 88,015 | 17,890 | 4 |
+
+All four single-reference consumers restored, built and ran with the local packages.
+[Package verification procedure](releasing.md#package-verification)
+
+Steady-state gRPC connection counts depend on the active modules. Resolving the DI client
+opens zero connections. Using Config alone opens one, and preconnecting Config and Naming
+opens two. Each bootstrap configuration source owns an additional Config connection.
+[Client lifecycle and bootstrap settings](configuration.md)

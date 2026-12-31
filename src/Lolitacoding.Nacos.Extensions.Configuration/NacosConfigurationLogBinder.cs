@@ -1,10 +1,11 @@
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lolitacoding.Nacos.Extensions.Configuration;
 
 /// <summary>
-/// Hands the host's logger factory to a deferred factory once the container is built.
+/// Connects every deferred source to the host's logger factory once the container is built.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -19,13 +20,17 @@ namespace Lolitacoding.Nacos.Extensions.Configuration;
 /// </para>
 /// </remarks>
 internal sealed class NacosConfigurationLogBinder(
-    NacosDeferredLoggerFactory deferred,
-    ILoggerFactory inner) : IHostedService
+    IEnumerable<NacosDeferredLoggerFactory> sources,
+    ILoggerFactory? inner = null) : IHostedService
 {
     /// <inheritdoc />
     public Task StartAsync(CancellationToken cancellationToken)
     {
-        deferred.Bind(inner);
+        foreach (NacosDeferredLoggerFactory source in sources)
+        {
+            source.Bind(inner ?? NullLoggerFactory.Instance);
+        }
+
         return Task.CompletedTask;
     }
 

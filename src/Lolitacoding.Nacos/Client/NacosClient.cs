@@ -8,26 +8,17 @@ using Microsoft.Extensions.Logging.Abstractions;
 namespace Lolitacoding.Nacos.Client;
 
 /// <summary>
-/// The entry point for programmatic access to Nacos configuration, service discovery and the
-/// distributed lock.
+/// The entry point for configuration, service discovery, distributed locks and the AI registry.
 /// </summary>
 /// <remarks>
-/// <para>
-/// The client owns one gRPC connection per module. Nacos routes each connection by the
-/// <c>module</c> label it declares, and the naming, lock and AI servers discard connections that
-/// did not declare them, so configuration and naming do not share a stream. The lock and AI
-/// connections are opened the first time one is used rather than at startup.
-/// </para>
-/// <para>
-/// A client is safe for concurrent use and is intended to live for the lifetime of the process.
-/// Create it once, connect it, and dispose it during shutdown.
-/// </para>
+/// Share a client across concurrent operations. Each module activates its own transport on demand.
+/// Dispose a manually created client at shutdown. A service container owns the client it creates.
 /// </remarks>
 public sealed class NacosClient : IAsyncDisposable, IDisposable
 {
     private readonly NacosClientFactory _factory;
 
-    private NacosClient(NacosClientFactory factory) => _factory = factory;
+    internal NacosClient(NacosClientFactory factory) => _factory = factory;
 
     /// <summary>Gets the configuration centre client.</summary>
     public INacosConfigClient Config => _factory.Config;
@@ -36,17 +27,9 @@ public sealed class NacosClient : IAsyncDisposable, IDisposable
     public INacosNamingClient Naming => _factory.Naming;
 
     /// <summary>Gets the distributed lock client.</summary>
-    /// <remarks>
-    /// Its connection is not opened until the first lock is used, so reading this property costs
-    /// nothing to an application that never takes one.
-    /// </remarks>
     public INacosLockClient Lock => _factory.Lock;
 
     /// <summary>Gets the AI registry client.</summary>
-    /// <remarks>
-    /// Like the lock client it is not connected until the first AI operation, so reading this
-    /// property costs nothing to an application that never uses the registry.
-    /// </remarks>
     public INacosAIClient AI => _factory.AI;
 
     /// <summary>
@@ -54,9 +37,8 @@ public sealed class NacosClient : IAsyncDisposable, IDisposable
     /// </summary>
     /// <param name="options">The options to use.</param>
     /// <param name="httpClient">
-    /// The HTTP client used for authentication, or <see langword="null"/> to create one. Supply an
-    /// <c>IHttpClientFactory</c>-managed client in a hosted application so its handler lifetime and
-    /// resilience policies apply.
+    /// The HTTP client used for authentication, address discovery and AI HTTP requests.
+    /// A supplied client remains owned by the caller. Otherwise Nacos creates and disposes one.
     /// </param>
     /// <param name="loggerFactory">
     /// The logger factory, or <see langword="null"/> to discard logs.
@@ -67,10 +49,8 @@ public sealed class NacosClient : IAsyncDisposable, IDisposable
     /// <returns>The created client, which has not yet connected.</returns>
     /// <exception cref="NacosConfigurationException">The options are not usable.</exception>
     /// <remarks>
-    /// Construction does not connect. The configuration and naming connections are opened by
-    /// <see cref="ConnectAsync"/>, which the hosting integrations call during startup, while the lock
-    /// connection is opened when the first lock is taken. Keeping construction and connection apart
-    /// lets a host decide whether an unreachable server should fail startup.
+    /// Construction, module resolution and status queries are local. To warm up specific modules
+    /// before first use, call <see cref="ConnectModulesAsync"/>.
     /// </remarks>
     public static NacosClient Create(
         NacosOptions options,
@@ -88,20 +68,43 @@ public sealed class NacosClient : IAsyncDisposable, IDisposable
             loggerFactory ?? NullLoggerFactory.Instance));
     }
 
-    /// <summary>
-    /// Establishes the connections.
-    /// </summary>
-    /// <param name="ct">A token that cancels the attempt.</param>
-    /// <returns>A task that completes once every connection is usable.</returns>
-    /// <exception cref="NacosConnectionException">
-    /// No configured server could be reached and
-    /// <see cref="NacosOptions.Optional"/> was not set.
-    /// </exception>
-    /// <remarks>
-    /// When <see cref="NacosOptions.Optional"/> is set, an unreachable server is tolerated and the
-    /// client keeps retrying with backoff in the background, so the call returns without throwing.
-    /// </remarks>
+    internal static NacosClient CreateForHosting(
+        NacosOptions options, HttpClient httpClient, ILoggerFactory? loggerFactory, TimeProvider? timeProvider) =>
+        new(NacosClientFactory.Create(options, httpClient, channelFactory: null, timeProvider,
+            loggerFactory ?? NullLoggerFactory.Instance, ownsHttpClient: true));
+
+    /// <summary>Preconnects both Config and Naming, preserving the original explicit startup behavior.</summary>
+    /// <param name="ct">Cancels this caller's wait.</param>
+    /// <returns>The initial connection attempts for both modules.</returns>
     public Task ConnectAsync(CancellationToken ct = default) => _factory.ConnectAsync(ct);
+
+    /// <summary>Preconnects the selected module transports concurrently.</summary>
+    /// <param name="modules">A combination of modules. <see cref="NacosModules.None"/> skips startup.</param>
+    /// <param name="ct">Cancels only this wait. Other callers share the same initialization.</param>
+    /// <returns>A task that completes after the selected startup attempts.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">Unknown flags were supplied.</exception>
+    /// <exception cref="NacosConnectionException">A required module failed to connect.</exception>
+    /// <remarks>
+    /// <see cref="NacosOptions.Optional"/> allows recovery in the background after a connection failure.
+    /// An AI selection skips preconnection when Prompt, MCP and Agent all use HTTP.
+    /// </remarks>
+    public Task ConnectModulesAsync(NacosModules modules, CancellationToken ct = default) =>
+        _factory.ConnectAsync(modules, ct);
+
+    internal static void ValidateModules(NacosModules modules)
+    {
+        const NacosModules known = NacosModules.Config | NacosModules.Naming | NacosModules.Lock | NacosModules.AI;
+        if ((modules & ~known) != 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(modules), modules, "Unknown Nacos module flags.");
+        }
+    }
+
+    /// <summary>Reads one module's local connection state without initiating any network activity.</summary>
+    /// <param name="module">Exactly one of Config, Naming or Lock.</param>
+    /// <returns><see cref="NacosServerStatus.Down"/> before activation and while disconnected.</returns>
+    /// <exception cref="ArgumentOutOfRangeException">The selection is empty, combined or unsupported.</exception>
+    public NacosServerStatus GetServerStatus(NacosModules module) => _factory.GetServerStatus(module);
 
     /// <inheritdoc />
     public ValueTask DisposeAsync() => _factory.DisposeAsync();
@@ -110,10 +113,8 @@ public sealed class NacosClient : IAsyncDisposable, IDisposable
     /// Releases the client synchronously.
     /// </summary>
     /// <remarks>
-    /// Provided because a dependency injection container disposes its singletons synchronously by
-    /// default, and a service that implements only <see cref="IAsyncDisposable"/> makes the
-    /// container throw when it is disposed that way. The disposal itself is not I/O bound — it
-    /// closes in-process resources — so blocking briefly here is safe.
+    /// Synchronous container shutdown waits for the same cleanup as <see cref="DisposeAsync"/>.
+    /// Prefer asynchronous disposal when endpoint removal may require network I/O.
     /// </remarks>
     void IDisposable.Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 }

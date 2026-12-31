@@ -65,7 +65,9 @@ through its completion, and percentiles use the nearest rank over all completed 
 | `NamingQuery32` | Query a service containing 32 healthy, enabled instances. Disk snapshots disabled. |
 | `RegistrationCycle` | Register and then deregister one ephemeral instance. Each worker owns a separate service. |
 
-The runner connects two reusable clients before measuring. Remote reads must return the expected
+The runner calls `ConnectAsync(ct)` on both reusable clients before warmup, explicitly connecting
+Config and Naming on each. This keeps initial handshakes outside the timed operations under
+0.3.0's on-demand connection model. Remote reads must return the expected
 payload or all 32 instances with `FromLocalCache=false`. Every exception fails the run. A
 registration cycle measures the two acknowledged requests, and configuration publishing measures
 the acknowledged publish. Cluster-wide visibility can converge after those acknowledgements.

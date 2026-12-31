@@ -32,10 +32,18 @@ python -m http.server 8080 --directory site
 
 ## 发布
 
-Pages 的发布源为 GitHub Actions。更新站点、正式版标签 CI 成功、发布正式 GitHub Release 或手动运行 Pages 时，工作流从 `main` 检出站点。
-`tools/sync-site.ps1` 选择五个 NuGet 包都已收录的最高稳定标签，按数字比较版本。发布时等候新版本完成索引，超时则保留上次部署，可在索引完成后重跑 Pages。
+更新站点、正式版标签 CI 成功、发布正式 GitHub Release 或手动运行 Pages 时，GitHub Actions 从 `main` 检出站点。
+`tools/sync-site.ps1` 按数字选择最高的 `v主版本.次版本.修订号` 稳定标签，并等候该版本的所有 NuGet 包完成索引。
 
-脚本仅改动工作流中的部署副本。仓库内的版本供离线预览，同时作为部署的最低版本。
+- 早于 `0.3.0` 的版本检查历史五包，包含独立的 `Lolitacoding.Nacos.Extensions.DependencyInjection`。
+- 从 `0.3.0` 起检查四包。主包提供 DI、显式启动预连接和 Worker 可用的健康检查。Configuration、ServiceDiscovery 和 AspNetCore 三个适配包各自依赖主包。
+- 索引缺项或网络故障会触发重试。超过重试次数后流程终止，保留上次部署。索引完成后可以重跑 Pages。
+
+仓库中的 `0.2.0` 是离线预览版本，也是部署的最低版本。`index.html` 的 `before-0.3` 区块供旧版本使用，`since-0.3` 注释中的内容会在新版本就绪后显示。脚本在部署副本中一起切换包表、示例、安装命令、对应标签的文档链接、静态资源版本和站点地图。运行以下命令可使用固定标签和模拟响应离线验证切换与失败保留行为。
+
+```powershell
+pwsh -NoProfile -File ./tools/test-sync-site.ps1
+```
 
 站点是项目页，地址带仓库名。页面里的 `canonical`、Open Graph、`sitemap.xml`、`robots.txt`
 和 404 的资源路径都已按 `/nacos-dotnet/` 写好；仓库再改名或绑定自定义域名时，这几处要一起改。

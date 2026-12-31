@@ -49,6 +49,8 @@ internal sealed class NacosAIHttpClient
     private readonly HttpClient _httpClient;
     private readonly INacosAuthProvider? _authProvider;
     private readonly TimeSpan _timeout;
+    private readonly TimeSpan _connectionTimeout;
+    private readonly TimeProvider _timeProvider;
     private readonly ILogger _logger;
     private readonly string? _clientId;
 
@@ -69,13 +71,17 @@ internal sealed class NacosAIHttpClient
     /// is sent on every request so the server can bind an HTTP endpoint publication to the process
     /// that owns it, and is ignored by the paths that do not publish anything.
     /// </param>
+    /// <param name="timeProvider">Clock for address discovery.</param>
+    /// <param name="connectionTimeout">Time allowed for the first address list.</param>
     public NacosAIHttpClient(
         IReadOnlyList<NacosServerAddress> servers,
         HttpClient httpClient,
         TimeSpan timeout,
         ILogger logger,
         INacosAuthProvider? authProvider = null,
-        string? clientId = null)
+        string? clientId = null,
+        TimeProvider? timeProvider = null,
+        TimeSpan? connectionTimeout = null)
     {
         ArgumentNullException.ThrowIfNull(servers);
         ArgumentNullException.ThrowIfNull(httpClient);
@@ -84,6 +90,8 @@ internal sealed class NacosAIHttpClient
         _servers = servers as NacosServerList ?? new NacosServerList(servers);
         _httpClient = httpClient;
         _timeout = timeout;
+        _timeProvider = timeProvider ?? TimeProvider.System;
+        _connectionTimeout = connectionTimeout ?? timeout;
         _logger = logger;
         _authProvider = authProvider;
         _clientId = clientId;
@@ -232,6 +240,10 @@ internal sealed class NacosAIHttpClient
         CancellationToken ct)
     {
         NacosException? failure = null;
+        if (_servers.IsDynamic)
+        {
+            await _servers.WaitForItemsAsync(_connectionTimeout, _timeProvider, ct).ConfigureAwait(false);
+        }
 
         // One snapshot for the whole attempt: the address server may replace the list while the
         // request is failing over, and mixing generations could address a server twice or skip one.

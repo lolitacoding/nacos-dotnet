@@ -49,18 +49,20 @@ builder.Services.AddNacos(options =>
 
 builder.AddNacosConfiguration(options =>
 {
-    options.ServerAddresses = [serverAddress];
-    options.Namespace = "public";
+    options.Client.ServerAddresses = [serverAddress];
+    options.Client.Namespace = "public";
     options.DataIds = [dataId];
-    options.Optional = true;
+    options.Client.Optional = true;
 });
 
+// Warm the direct /configuration read. Registration and discovery both request Naming.
+builder.Services.AddNacosHostedService(NacosModules.Config);
 builder.Services.AddNacosServiceRegistration(options =>
 {
     options.ServiceName = "sample-gateway";
     options.HealthCheckPath = "/health";
 });
-builder.Services.AddHealthChecks().AddNacosHealthCheck();
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
 builder.Services.AddNacosServiceDiscovery();
 builder.Services.AddHttpClient("sample-api", client => client.BaseAddress = new Uri("http+nacos://sample-api"))
     .AddServiceDiscovery();

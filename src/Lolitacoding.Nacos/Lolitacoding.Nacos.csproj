@@ -4,7 +4,7 @@
     <RootNamespace>Lolitacoding.Nacos</RootNamespace>
     <AssemblyName>Lolitacoding.Nacos</AssemblyName>
     <PackageId>Lolitacoding.Nacos</PackageId>
-    <Description>Modern .NET client SDK for Nacos 3.x: configuration center, service registration and discovery, and distributed locking.</Description>
+    <Description>.NET 11 client for Nacos 3.x with configuration, naming, distributed locks, AI registry, dependency injection, optional hosted startup and health checks.</Description>
     <!-- Core library is trim- and Native AOT-compatible; IL2xxx/IL3xxx warnings are errors. -->
     <IsAotCompatible>true</IsAotCompatible>
     <IsTrimmable>true</IsTrimmable>
@@ -15,7 +15,12 @@
 
   <ItemGroup Label="Runtime dependencies">
     <PackageReference Include="Google.Protobuf" />
+    <PackageReference Include="Grpc.Core.Api" />
     <PackageReference Include="Grpc.Net.Client" />
+    <!-- Microsoft.NETCore.App in .NET 11 supplies Options and the configuration, DI,
+         logging and hosting abstractions used here. -->
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks" />
+    <PackageReference Include="Microsoft.Extensions.Diagnostics.HealthChecks.Abstractions" />
     <PackageReference Include="Microsoft.Extensions.Http" />
   </ItemGroup>
 
@@ -42,9 +47,6 @@
   <ItemGroup>
     <InternalsVisibleTo Include="Lolitacoding.Nacos.Tests" />
     <InternalsVisibleTo Include="Lolitacoding.Nacos.IntegrationTests" />
-    <!-- The DI integration reuses the internal TLS handler factory so the login client and the
-         gRPC channel apply identical certificate handling. -->
-    <InternalsVisibleTo Include="Lolitacoding.Nacos.Extensions.DependencyInjection" />
   </ItemGroup>
 
 </Project>

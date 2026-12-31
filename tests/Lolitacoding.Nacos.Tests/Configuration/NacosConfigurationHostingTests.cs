@@ -1,4 +1,6 @@
+using Lolitacoding.Nacos.Client;
 using Lolitacoding.Nacos.Extensions.Configuration;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
 using Lolitacoding.Nacos.Tests.Support;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -20,6 +22,7 @@ public sealed class NacosConfigurationHostingTests
     public void AddNacosConfiguration_DefersTheLoggerFactoryAndRegistersTheBinder()
     {
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        using IDisposable configuration = builder.Configuration;
 
         builder.AddNacosConfiguration(ConfigureUnreachable);
 
@@ -33,6 +36,7 @@ public sealed class NacosConfigurationHostingTests
     public void AddNacosConfiguration_KeepsAnExplicitLoggerFactory()
     {
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        using IDisposable configuration = builder.Configuration;
         var explicitFactory = new RecordingLoggerFactory();
 
         builder.AddNacosConfiguration(options =>
@@ -52,11 +56,12 @@ public sealed class NacosConfigurationHostingTests
     public void AddNacosConfiguration_FromASection_DefersTheLoggerFactory()
     {
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
+        using IDisposable configuration = builder.Configuration;
         builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
         {
-            ["Nacos:ServerAddresses:0"] = Unreachable,
+            ["Nacos:Client:ServerAddresses:0"] = Unreachable,
             ["Nacos:DataIds:0"] = "app.json",
-            ["Nacos:Optional"] = "true",
+            ["Nacos:Client:Optional"] = "true",
         });
 
         builder.AddNacosConfiguration(builder.Configuration.GetSection("Nacos"));
@@ -65,7 +70,7 @@ public sealed class NacosConfigurationHostingTests
     }
 
     [Fact]
-    public async Task AddNacosConfiguration_ReplaysStartupDiagnosticsWhenTheHostStarts()
+    public async Task AddNacosConfiguration_BindsAllSourcesAndLeavesTheHostClientIdle()
     {
         HostApplicationBuilder builder = Host.CreateApplicationBuilder();
         var recording = new RecordingLoggerFactory();
@@ -75,6 +80,12 @@ public sealed class NacosConfigurationHostingTests
         builder.Services.AddSingleton<ILoggerFactory>(recording);
 
         builder.AddNacosConfiguration(ConfigureUnreachable);
+        builder.AddNacosConfiguration(options =>
+        {
+            ConfigureUnreachable(options);
+            options.DataIds = ["other.json"];
+        });
+        builder.Services.AddNacos(options => options.ServerAddresses = [Unreachable]);
 
         // The source loads while the host is being built, which is before the binder can run, so
         // nothing has reached the real factory yet.
@@ -82,14 +93,21 @@ public sealed class NacosConfigurationHostingTests
 
         using IHost host = builder.Build();
         await host.StartAsync(TestContext.Current.CancellationToken);
+        host.Services.GetServices<IHostedService>().OfType<NacosConfigurationLogBinder>().ShouldHaveSingleItem();
+        NacosClient client = host.Services.GetRequiredService<NacosClient>();
+        client.GetServerStatus(NacosModules.Config).ShouldBe(NacosServerStatus.Down);
+        client.GetServerStatus(NacosModules.Naming).ShouldBe(NacosServerStatus.Down);
 
         // The initial load summary and the failed subscription are the lines a host needs to see
         // without raising its minimum level to Debug.
-        RecordedLogEntry loaded = recording.ForEvent(4103).ShouldHaveSingleItem();
-        loaded.Level.ShouldBe(LogLevel.Information);
-        loaded.Message.ShouldBe("Loaded 0 configuration key(s) from 1 Nacos data id(s).");
+        recording.ForEvent(4103).Count.ShouldBe(2);
+        recording.ForEvent(4103).ShouldAllBe(entry => entry.Level == LogLevel.Information);
 
-        recording.ForEvent(4102).ShouldHaveSingleItem().Level.ShouldBe(LogLevel.Warning);
+        IReadOnlyList<RecordedLogEntry> warnings = recording.ForEvent(4102);
+        warnings.Count.ShouldBe(2);
+        warnings.ShouldAllBe(entry => entry.Level == LogLevel.Warning);
+        warnings.ShouldContain(entry => entry.Message.Contains("app.json", StringComparison.Ordinal));
+        warnings.ShouldContain(entry => entry.Message.Contains("other.json", StringComparison.Ordinal));
 
         // The client the source created got the same deferred factory, so the transport failure is
         // replayed as well.
@@ -100,9 +118,9 @@ public sealed class NacosConfigurationHostingTests
 
     private static void ConfigureUnreachable(NacosConfigurationSourceOptions options)
     {
-        options.ServerAddresses = [Unreachable];
+        options.Client.ServerAddresses = [Unreachable];
         options.DataIds = ["app.json"];
-        options.Optional = true;
+        options.Client.Optional = true;
     }
 
     private static NacosConfigurationSource FindSource(HostApplicationBuilder builder) =>

@@ -418,8 +418,9 @@ internal sealed class NacosMcpEndpointPublication :
                     await SendDeregisterAsync(publication, CancellationToken.None)
                         .ConfigureAwait(false);
                 }
-                catch (NacosException ex)
+                catch (Exception ex) when (ex is NacosException or ObjectDisposedException or OperationCanceledException)
                 {
+                    // Shutdown can cancel discovery or the first handshake before this endpoint is sent.
                     NacosAILog.McpEndpointDeregisterFailed(
                         _logger, publication.Name, publication.Address, publication.Port, ex.Message);
                 }

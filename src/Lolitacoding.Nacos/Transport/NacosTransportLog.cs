@@ -175,4 +175,7 @@ internal static partial class NacosTransportLog
         Message = "A Nacos request waited {WaitedMs}ms for a reconnect that did not arrive and is being "
             + "failed instead, so the caller can fall back to its local copy")]
     public static partial void ReconnectWaitAbandoned(ILogger logger, double waitedMs);
+
+    [LoggerMessage(EventId = 3007, Level = LogLevel.Error, Message = "Nacos background operation failed: {Reason}")]
+    public static partial void BackgroundTaskFailed(ILogger logger, string reason);
 }

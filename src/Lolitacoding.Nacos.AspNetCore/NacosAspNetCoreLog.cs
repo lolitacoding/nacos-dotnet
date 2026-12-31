@@ -27,7 +27,7 @@ internal static partial class NacosAspNetCoreLog
         Message = "Failed to register a Nacos instance for service {Service}: {Reason}")]
     public static partial void RegistrationFailed(ILogger logger, string service, string reason);
 
-    /// <summary>Logs that registration was skipped because the server was unavailable.</summary>
+    /// <summary>Logs a failed initial registration when optional startup is enabled.</summary>
     /// <param name="logger">The logger.</param>
     /// <param name="service">The service name.</param>
     /// <param name="reason">The failure.</param>
@@ -38,8 +38,8 @@ internal static partial class NacosAspNetCoreLog
     [LoggerMessage(
         EventId = 4205,
         Level = LogLevel.Warning,
-        Message = "Skipped registering service {Service} because the Nacos server is unavailable: {Reason}")]
-    public static partial void RegistrationSkipped(ILogger logger, string service, string reason);
+        Message = "Initial registration failed for service {Service} during optional startup: {Reason}")]
+    public static partial void OptionalRegistrationFailed(ILogger logger, string service, string reason);
 
     /// <summary>Logs that the instance was deregistered.</summary>
     /// <param name="logger">The logger.</param>

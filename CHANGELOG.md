@@ -1,5 +1,69 @@
 # Changelog
 
+## 0.3.0 · Unreleased
+
+This version targets **.NET 11** and **Nacos 3.x**. See the
+[migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
+for the assembly, API and configuration changes.
+
+### Breaking changes
+
+- Remove the separate `Lolitacoding.Nacos.Extensions.DependencyInjection` package reference and
+  rebuild consumers. The main package now supplies the DI extensions under the existing namespace.
+- `AddNacos` registers one shared client. Modules connect on first use. Select startup connections
+  explicitly with `AddNacosHostedService(NacosModules.Config | NacosModules.Naming)` or call
+  `ConnectModulesAsync` on a client. The existing `ConnectAsync()` still connects Config and Naming.
+- Import the DI extension namespace for `AddNacosHealthCheck` and pass the required modules.
+  Checks read local Config, Naming and Lock status independently of startup selections.
+- Move bootstrap connection settings under `NacosConfigurationSourceOptions.Client`. Each source
+  owns its Config connection. An explicit reload replaces that client only after successful
+  loading. Failed replacements preserve the active subscriptions and data.
+
+### Lifecycle and deployment
+
+- Share each module's first connection attempt across callers. Canceling one wait leaves other
+  callers connected. After a finite retry budget is exhausted, an explicit preconnection restarts
+  recovery and replays subscriptions.
+- Shutdown drains pending handshakes, notifications, token refreshes, lock renewals and AI
+  refreshes. Web shutdown also removes instances published by a retry after an initial failure.
+- Service discovery and ASP.NET Core registration activate Naming. Configuration changes reuse
+  the existing subscription. Client creation captures a snapshot of mutable settings.
+- Bind configuration sections through explicit mappings compatible with Native AOT. Supply
+  authentication and encryption provider instances in code.
+
+### Local validation
+
+- The Release solution build completed with zero warnings and errors. All 1,170 unit tests passed.
+- All 149 integration cases in the existing CI matrix passed against real Nacos containers.
+  The base suite passed 34 cases on each of 3.0.2, 3.2.4 and 3.3.0. The AI registry passed
+  29 cases on 3.2.4, and the agent registry, HTTP publication and lock suite passed 18 on 3.3.0.
+- The Linux x64 Native AOT sample read a document from Nacos 3.3.0 using the direct client.
+  The DI delegate and section registration produced a healthy Config readiness check. The Worker
+  logged its health and received a live configuration update.
+- Local builds of `0.3.0-preview.1` and `0.3.0` each passed the four package-pair checks and four
+  single-reference consumer runs. Offline Pages tests verified historical five-package releases,
+  four-package releases and retention of the previous site when indexing fails.
+
+### CI validation
+
+The [PR workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373) passed
+all eight verification jobs on commit `b53f5af` on 2026-12-31. It completed the 1,170 unit tests,
+149 integration cases, Windows x64 Native AOT publication, four package-pair checks and four
+isolated consumer runs.
+
+The local preview and stable versions above were produced with a MinVer override. Preview and
+stable publication, nuget.org consumer checks and the release Pages deployment remain pending.
+
+## 0.3.0-preview.1 · Unreleased
+
+This preview targets .NET 11 and Nacos 3.x. Remove the standalone DI package and rebuild
+against the main package. Choose startup modules with `AddNacosHostedService`, pass the modules
+required for readiness to `AddNacosHealthCheck` and move configuration source connection settings
+under `Client`. The four locally packed preview packages each passed a single-reference restore,
+build and runtime check. The release preparation passed all eight PR CI verification jobs,
+including 1,170 unit tests, 149 real-server integration cases and Windows x64 Native AOT
+publication. [Migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
+
 ## [0.2.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.2.0) · 2026-12-29
 
 This release targets **.NET 11** and **Nacos 3.x**.

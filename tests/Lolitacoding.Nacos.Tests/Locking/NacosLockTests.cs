@@ -1,3 +1,4 @@
+using Lolitacoding.Nacos.Auth;
 using Lolitacoding.Nacos.Locking;
 using Lolitacoding.Nacos.Protocol.Messages;
 using Lolitacoding.Nacos.Tests.Transport;
@@ -438,6 +439,73 @@ public sealed class NacosLockTests
     }
 
     [Fact]
+    public async Task Lease_IsGivenUpWhenTheRenewalTimesOutIndependently()
+    {
+        var clock = new FakeTimeProvider();
+        var server = new LockTestServer
+        {
+            OnOperation = request => request.LockOperationEnum == "RENEW"
+                ? throw new OperationCanceledException("Renewal timed out.")
+                : LockTest.Success(1),
+        };
+        await using NacosLockClient client = server.CreateClient(clock);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using NacosLockLease lease = await client
+            .GetLock(OrderKey, new NacosLockOptions { LeaseDuration = TimeSpan.FromSeconds(3) })
+            .AcquireAsync(ct);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        await lease.Ended.WaitAsync(TimeSpan.FromSeconds(5), ct);
+
+        lease.IsHeld.ShouldBeFalse();
+        Renewals(server).ShouldBe(1);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task ClientDisposal_JoinsAnInFlightRenewalEvenAfterLeaseRelease(bool releaseLease)
+    {
+        var clock = new FakeTimeProvider();
+        var server = new LockTestServer { OnOperation = _ => LockTest.Success(1) };
+        using var auth = new PendingRenewalAuthProvider();
+        await using NacosLockClient client = server.CreateClient(clock, auth);
+        CancellationToken ct = TestContext.Current.CancellationToken;
+        await using NacosLockLease lease = await client
+            .GetLock(OrderKey, new NacosLockOptions { LeaseDuration = TimeSpan.FromSeconds(3) })
+            .AcquireAsync(ct);
+
+        clock.Advance(TimeSpan.FromSeconds(1));
+        CancellationToken renewal = await auth.Started.Task.WaitAsync(TimeSpan.FromSeconds(5), ct);
+        Task first;
+        Task second;
+        try
+        {
+            if (releaseLease)
+            {
+                await lease.DisposeAsync();
+                await LockTest.WaitForAsync(() => renewal.IsCancellationRequested, ct);
+            }
+
+            first = client.DisposeAsync().AsTask();
+            second = client.DisposeAsync().AsTask();
+            await LockTest.WaitForAsync(() => renewal.IsCancellationRequested, ct);
+            lease.Ended.IsCompleted.ShouldBeTrue();
+            first.IsCompleted.ShouldBeFalse();
+            second.IsCompleted.ShouldBeFalse();
+        }
+        finally
+        {
+            auth.Finish.TrySetResult();
+        }
+
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(5), ct);
+        clock.Advance(TimeSpan.FromMinutes(1));
+        Renewals(server).ShouldBe(0);
+        server.Stream.Disposed.ShouldBeTrue();
+    }
+
+    [Fact]
     public async Task Lease_IsRenewedThricePerLeaseAtMost()
     {
         var timeProvider = new FakeTimeProvider();
@@ -570,5 +638,32 @@ public sealed class NacosLockTests
         }
 
         throw new TimeoutException("The expected condition was not observed.");
+    }
+
+    // The first request acquires the lock. The next request renews it before the first
+    // health check, so holding this call open exposes the renewal's cancellation token.
+    private sealed class PendingRenewalAuthProvider : INacosAuthProvider
+    {
+        private int _calls;
+
+        public TaskCompletionSource<CancellationToken> Started { get; } =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource Finish { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async ValueTask<string?> GetAccessTokenAsync(CancellationToken ct = default)
+        {
+            if (Interlocked.Increment(ref _calls) == 2)
+            {
+                Started.TrySetResult(ct);
+                await Finish.Task.WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
+                ct.ThrowIfCancellationRequested();
+            }
+
+            return null;
+        }
+
+        public void Invalidate() { }
+
+        public void Dispose() => Finish.TrySetResult();
     }
 }

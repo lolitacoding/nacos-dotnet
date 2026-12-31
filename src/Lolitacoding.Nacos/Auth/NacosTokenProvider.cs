@@ -29,7 +29,7 @@ namespace Lolitacoding.Nacos.Auth;
 /// of them performs the login.
 /// </para>
 /// </remarks>
-internal sealed class NacosTokenProvider : INacosAuthProvider
+internal sealed class NacosTokenProvider : INacosAuthProvider, IAsyncDisposable
 {
     /// <summary>
     /// The shortest interval between two logins, in seconds.
@@ -46,7 +46,7 @@ internal sealed class NacosTokenProvider : INacosAuthProvider
     private readonly Random _random;
     private readonly string _userName;
     private readonly string _password;
-    private readonly SemaphoreSlim _loginGate = new(1, 1);
+    private readonly NacosTokenRefreshGate _refresh = new();
 
     private string? _accessToken;
     private long _expiresAtTicks;
@@ -98,6 +98,7 @@ internal sealed class NacosTokenProvider : INacosAuthProvider
     /// <inheritdoc />
     public async ValueTask<string?> GetAccessTokenAsync(CancellationToken ct = default)
     {
+        _refresh.ThrowIfDisposed();
         string? cached = Volatile.Read(ref _accessToken);
 
         if (cached is not null && _timeProvider.GetUtcNow().UtcTicks < Volatile.Read(ref _expiresAtTicks))
@@ -105,30 +106,25 @@ internal sealed class NacosTokenProvider : INacosAuthProvider
             return cached;
         }
 
-        await _loginGate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return await _refresh.RunAsync(RefreshAsync, ct).ConfigureAwait(false);
+    }
+
+    private async Task<string?> RefreshAsync(CancellationToken ct)
+    {
+        // Another caller may have refreshed the token while this one waited for the gate.
+        string? cached = _accessToken;
+        if (cached is not null && _timeProvider.GetUtcNow().UtcTicks < _expiresAtTicks)
         {
-            // Another caller may have refreshed the token while this one waited for the gate.
-            cached = _accessToken;
-            if (cached is not null && _timeProvider.GetUtcNow().UtcTicks < _expiresAtTicks)
-            {
-                return cached;
-            }
-
-            bool force = _reLoginRequested;
-            _reLoginRequested = false;
-
-            string? refreshed = await LoginAsync(force, ct).ConfigureAwait(false);
-
-            // A suppressed re-login returns null. Presenting the previously issued token is the
-            // best available option: it may still be accepted, whereas sending no credential
-            // would guarantee an anonymous request.
-            return refreshed ?? Volatile.Read(ref _accessToken);
+            return cached;
         }
-        finally
-        {
-            _loginGate.Release();
-        }
+
+        bool force = _reLoginRequested;
+        _reLoginRequested = false;
+
+        string? refreshed = await LoginAsync(force, ct).ConfigureAwait(false);
+
+        // A suppressed re-login leaves the previous credential available to the caller.
+        return refreshed ?? Volatile.Read(ref _accessToken);
     }
 
     /// <inheritdoc />
@@ -190,6 +186,7 @@ internal sealed class NacosTokenProvider : INacosAuthProvider
                 response = await _loginClient
                     .LoginAsync(server, _userName, _password, ct)
                     .ConfigureAwait(false);
+                ct.ThrowIfCancellationRequested();
             }
             catch (NacosConnectionException ex)
             {
@@ -268,7 +265,10 @@ internal sealed class NacosTokenProvider : INacosAuthProvider
     }
 
     /// <inheritdoc />
-    public void Dispose() => _loginGate.Dispose();
+    public void Dispose() => _refresh.Dispose();
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync() => _refresh.DisposeAsync();
 
     /// <summary>
     /// Exposes <see cref="GenerateRefreshWindow"/> to the test assembly.

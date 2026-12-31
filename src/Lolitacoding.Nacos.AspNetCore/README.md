@@ -1,8 +1,8 @@
 # Lolitacoding.Nacos.AspNetCore
 
-Automatic service registration, deregistration and connection readiness checks for ASP.NET Core, built on
-[`Lolitacoding.Nacos`](https://www.nuget.org/packages/Lolitacoding.Nacos) and
-[`Lolitacoding.Nacos.Extensions.DependencyInjection`](https://www.nuget.org/packages/Lolitacoding.Nacos.Extensions.DependencyInjection).
+Publish an ASP.NET Core application's listening address to Nacos and remove it during graceful
+shutdown. Installing this adapter also installs the main [`Lolitacoding.Nacos`](https://www.nuget.org/packages/Lolitacoding.Nacos)
+package, which provides client registration, startup connections and health checks.
 
 ```shell
 dotnet add package Lolitacoding.Nacos.AspNetCore
@@ -11,6 +11,7 @@ dotnet add package Lolitacoding.Nacos.AspNetCore
 ## Quick start
 
 ```csharp
+using Lolitacoding.Nacos;
 using Lolitacoding.Nacos.AspNetCore;
 using Lolitacoding.Nacos.Extensions.DependencyInjection;
 
@@ -32,7 +33,7 @@ builder.Services.AddNacosServiceRegistration(options =>
     // options.HealthCheckPath = "/ready";
 });
 
-builder.Services.AddHealthChecks().AddNacosHealthCheck();
+builder.Services.AddHealthChecks().AddNacosHealthCheck(NacosModules.Naming);
 
 var app = builder.Build();
 
@@ -43,34 +44,40 @@ await app.RunAsync();
 
 ## Connection readiness
 
-`AddNacosHealthCheck()` registers a check named `nacos`. It reads the shared Config and Naming
-clients' local connection states. With the default health check settings, `/ready` returns HTTP 200
-when both connections are up and HTTP 503 while either is down. The next probe reflects a reconnect.
-The check issues no requests and leaves the on-demand Lock and AI connections idle.
+The example explicitly requires Naming for readiness. The main package's `AddNacosHealthCheck`
+reads the host client's local state without opening a connection or sending a request. The default
+check name is `nacos`. Its `naming` data field is `Up` or `Down`. With default settings, `/ready`
+returns HTTP 200 while Naming is connected and HTTP 503 during a disconnect. The next probe
+reflects a reconnect.
 
-The health report entry exposes `config` and `naming` as `Up` or `Down`. Use the optional `name`,
-`failureStatus` and `tags` parameters to integrate with existing health endpoints. The probe can run
-independently of service registration. `HealthCheckPath` only publishes the path in instance metadata.
+Combine Config, Naming and Lock flags with `|` to select the connections your application requires.
+Activate each selected module before taking traffic, for example with `AddNacosHostedService`.
+Use the optional `name`, `failureStatus` and `tags` parameters for existing health endpoints.
+`HealthCheckPath` only publishes the path in instance metadata. You can omit the check when
+the application can serve traffic from cached data during a Nacos outage.
 
 ## Lifecycle
 
-Registration is driven by a hosted service rather than by middleware, so the instance exists
-before the server accepts traffic and is removed during graceful shutdown:
-
+- `AddNacosServiceRegistration` requests Naming at host startup. The discovery adapter and
+  any explicit startup selections share one hosted service and client. Other modules stay idle
+  until selected or used. The default connection failure policy stops startup. Set
+  `NacosOptions.Optional` to tolerate initial unavailability and allow background recovery.
 - The instance is registered when the server signals `ApplicationStarted`, once its bound
-  addresses are known.
+  addresses are known. The registration runs asynchronously and logs failures. Naming retains
+  a failed registration request and retries it in the background or on reconnect.
 - The advertised IP and port are inferred from the server's bound addresses. When the server binds
   a wildcard address, the first non-loopback interface address is used. Set `Ip` and `Port`
   explicitly when running behind a container port mapping or a reverse proxy.
-- By default the instance is ephemeral and is deregistered during graceful shutdown
-  (`DeregisterOnStop = true`). The server also removes an ephemeral instance if its connection is
-  lost; set `Ephemeral = false` for a persistent instance that must be deregistered explicitly.
+- By default the instance is ephemeral. Nacos removes it when its connection is lost. The
+  Naming client replays a successful registration after reconnect. Set `Ephemeral = false`
+  to publish a persistent instance that requires explicit deregistration.
+- Graceful shutdown waits for the first registration attempt and deregisters the instance by
+  default (`DeregisterOnStop = true`), including when a retry published it. This also cancels
+  pending registration retries. The container disposes the shared client afterward.
 
 `AddNacosServiceRegistration` ensures the Nacos client graph is registered, so it can be called in
 either order with `AddNacos`. Configure `NacosOptions` through `AddNacos(...)` or another options
 source before the host starts.
-
-There are two overloads:
 
 ```csharp
 services.AddNacosServiceRegistration();                                     // options from DI/configuration

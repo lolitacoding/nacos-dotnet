@@ -1,5 +1,8 @@
+using System.Net;
 using Lolitacoding.Nacos.Extensions.DependencyInjection;
 using Lolitacoding.Nacos.Extensions.ServiceDiscovery;
+using Lolitacoding.Nacos.Hosting;
+using Lolitacoding.Nacos.Naming;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
@@ -23,14 +26,22 @@ public sealed class NacosServiceDiscoveryServiceCollectionExtensionsTests
             .ShouldContain(factory => factory is NacosServiceEndpointProviderFactory);
     }
 
-    [Fact]
-    public async Task AddNacosServiceDiscovery_KeepsTheResolverAvailable()
+    [Theory]
+    [InlineData("http+nacos://order-service")]
+    [InlineData("order-service")]
+    public async Task AddNacosServiceDiscovery_ResolvesNamingBeforeTheDnsFallback(string service)
     {
-        // The registration adds to the providers AddServiceDiscovery installs rather than
-        // replacing them, so the resolver must still be constructible.
-        await using ServiceProvider provider = Services().BuildServiceProvider();
+        ServiceCollection services = Services();
+        await using var naming = new FakeNamingClient(ServiceDiscoveryTestData.Info(
+            ServiceDiscoveryTestData.Instance("127.0.0.1", 8080)));
+        services.AddSingleton<INacosNamingClient>(naming);
+        await using ServiceProvider provider = services.BuildServiceProvider();
+        provider.GetRequiredService<IOptions<NacosStartupOptions>>().Value.Modules.ShouldBe(NacosModules.Naming);
 
-        provider.GetRequiredService<ServiceEndpointResolver>().ShouldNotBeNull();
+        ServiceEndpointResolver resolver = provider.GetRequiredService<ServiceEndpointResolver>();
+        ServiceEndpointSource resolved = await resolver.GetEndpointsAsync(service, TestContext.Current.CancellationToken);
+        resolved.Endpoints.Single().EndPoint.ShouldBe(new IPEndPoint(IPAddress.Loopback, 8080));
+        naming.LastService.ShouldBe(ServiceDiscoveryTestData.Key);
     }
 
     [Fact]

@@ -46,6 +46,10 @@ jobs:
       - name: Build (Release, warnings as errors)
         run: dotnet build Lolitacoding.Nacos.slnx -c Release --no-restore
 
+      - name: Verify Pages version selection and package transitions offline
+        shell: pwsh
+        run: ./tools/test-sync-site.ps1
+
       - name: Unit tests
         # Microsoft.Testing.Platform rejects VSTest's --logger switch: the test app exits before
         # completing the handshake and the step reports "Zero tests ran". The xUnit TRX reporter
@@ -134,6 +138,8 @@ jobs:
           --filter-class Lolitacoding.Nacos.IntegrationTests.AddressServerIntegrationTests
           --filter-class Lolitacoding.Nacos.IntegrationTests.AuthIntegrationTests
           --filter-class Lolitacoding.Nacos.IntegrationTests.ConfigIntegrationTests
+          --filter-class Lolitacoding.Nacos.IntegrationTests.HostingIntegrationTests
+          --filter-class Lolitacoding.Nacos.IntegrationTests.ModuleIsolationIntegrationTests
           --filter-class Lolitacoding.Nacos.IntegrationTests.NamingIntegrationTests
           --filter-class Lolitacoding.Nacos.IntegrationTests.TransportIntegrationTests
 
@@ -273,43 +279,23 @@ jobs:
           -o ./artifacts
           -p:ContinuousIntegrationBuild=true
 
-      - name: Validate the packages
-        # A real check of what the publish job is about to push: exactly the five libraries, each
-        # with its symbols, its README, its nuspec and its net11.0 assembly. An empty or partial
-        # artifacts directory must fail here rather than at the feed.
+      - name: Check all four package pairs and run isolated consumers
+        shell: pwsh
         run: |
-          count_pkg=$(find ./artifacts -maxdepth 1 -name '*.nupkg' | wc -l)
-          count_sym=$(find ./artifacts -maxdepth 1 -name '*.snupkg' | wc -l)
-          echo "nupkg=$count_pkg snupkg=$count_sym"
-          test "$count_pkg" -eq 5
-          test "$count_sym" -eq 5
-
-          for assembly in \
-            Lolitacoding.Nacos \
-            Lolitacoding.Nacos.AspNetCore \
-            Lolitacoding.Nacos.Extensions.Configuration \
-            Lolitacoding.Nacos.Extensions.DependencyInjection \
-            Lolitacoding.Nacos.Extensions.ServiceDiscovery; do
-            pkg=$(find ./artifacts -maxdepth 1 -name "$assembly.[0-9]*.nupkg" -print -quit)
-            test -n "$pkg" || { echo "$assembly: no package was produced"; exit 1; }
-            find ./artifacts -maxdepth 1 -name "$assembly.[0-9]*.snupkg" | grep -q . \
-              || { echo "$assembly: no symbol package was produced"; exit 1; }
-            # -Z1 lists the entry names alone, so each check is an exact match rather than a
-            # substring that another package's path could satisfy.
-            unzip -Z1 "$pkg" > entries.txt
-            grep -qx "lib/net11.0/$assembly.dll" entries.txt \
-              || { echo "$assembly: $pkg has no lib/net11.0/$assembly.dll"; exit 1; }
-            grep -qx "README.md" entries.txt \
-              || { echo "$assembly: $pkg has no README.md"; exit 1; }
-            grep -qx "$assembly.nuspec" entries.txt \
-              || { echo "$assembly: $pkg has no nuspec"; exit 1; }
-          done
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            ./tools/test-packages.ps1 -Packages ./artifacts -Version $env:GITHUB_REF_NAME.Substring(1)
+          } else {
+            ./tools/test-packages.ps1 -Packages ./artifacts
+          }
 
       - name: Upload packages
         uses: actions/upload-artifact@v4
         with:
           name: nuget-packages
-          path: ./artifacts/*
+          path: |
+            ./artifacts/*.nupkg
+            ./artifacts/*.snupkg
+          if-no-files-found: error
 
   publish:
     name: Publish to NuGet

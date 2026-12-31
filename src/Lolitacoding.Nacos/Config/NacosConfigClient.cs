@@ -37,7 +37,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     private const int MatchCountOverLimitErrorCode = 50311;
 
     private readonly NacosOptions _options;
-    private readonly NacosGrpcConnection _connection;
+    private readonly NacosLazyModuleConnection _connection;
     private readonly NacosConfigSnapshotStore? _snapshots;
     private readonly TimeProvider _timeProvider;
     private readonly ILogger<NacosConfigClient> _logger;
@@ -97,6 +97,9 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     /// <summary>Serialises additions to the filter chain.</summary>
     private readonly object _filterSync = new();
 
+    private readonly Lazy<Task> _disposal;
+    private readonly NacosBackgroundTasks _timerWork;
+    private readonly AsyncLocal<Delivery?> _currentDelivery = new();
     private volatile bool _disposed;
     private readonly CancellationTokenSource _shutdown = new();
 
@@ -112,11 +115,12 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     /// </param>
     public NacosConfigClient(
         NacosOptions options,
-        NacosGrpcConnection connection,
+        NacosLazyModuleConnection connection,
         TimeProvider timeProvider,
         ILogger<NacosConfigClient> logger,
         NacosConfigSnapshotStore? snapshots)
     {
+        _disposal = new Lazy<Task>(DisposeCoreAsync);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(connection);
         ArgumentNullException.ThrowIfNull(timeProvider);
@@ -126,6 +130,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         _connection = connection;
         _timeProvider = timeProvider;
         _logger = logger;
+        _timerWork = new NacosBackgroundTasks(logger);
         _snapshots = snapshots;
 
         // The official client registers its encryption filter through a service loader. .NET has
@@ -150,6 +155,8 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         _connection.State == NacosTransportState.Connected
             ? NacosServerStatus.Up
             : NacosServerStatus.Down;
+
+    internal bool IsDeliveringChange => _currentDelivery.Value is { Active: true };
 
     /// <inheritdoc />
     public void AddConfigFilter(INacosConfigFilter filter)
@@ -517,16 +524,20 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         WatchAsync("*", groupPattern, ct);
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
+        Task disposal = StopAsync();
+        return IsDeliveringChange && !disposal.IsCompleted ? ValueTask.CompletedTask : new(disposal);
+    }
 
+    // The root must always join the full shutdown before releasing shared dependencies.
+    internal Task StopAsync() => _disposal.Value;
+
+    private async Task DisposeCoreAsync()
+    {
         _disposed = true;
 
-        _connection.Reconnected -= OnReconnectedAsync;
+        await Task.WhenAll(_timerWork.StopAsync(), _connection.DisposeAsync().AsTask()).ConfigureAwait(false);
         await _shutdown.CancelAsync().ConfigureAwait(false);
         _shutdown.Dispose();
 
@@ -945,15 +956,22 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         NacosConfigChange change,
         CancellationToken ct)
     {
+        int delivered = 0;
         foreach (Func<NacosConfigChange, CancellationToken, Task> callback in callbacks)
         {
+            if (_disposed)
+            {
+                break;
+            }
+
+            delivered++;
             try
             {
                 await callback(change, ct).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
             {
-                return callbacks.Length;
+                break;
             }
             catch (Exception ex)
             {
@@ -963,7 +981,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
             }
         }
 
-        return callbacks.Length;
+        return delivered;
     }
 
     /// <summary>
@@ -1008,9 +1026,25 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
             callbacks = [.. registration.Callbacks];
         }
 
-        // User callbacks can register or remove another listener for the same key.
-        int deliveredTo = await InvokeSafelyAsync(callbacks, change, ct).ConfigureAwait(false);
-        NacosConfigLog.ChangeDelivered(_logger, id, deliveredTo);
+        // Push delivery and replay both run on tasks joined at shutdown. A callback can retire
+        // its own client. Invalidate the marker when the callback ends, including in child flows
+        // that captured its execution context but outlive it.
+        var delivery = new Delivery();
+        _currentDelivery.Value = delivery;
+        try
+        {
+            int deliveredTo = await InvokeSafelyAsync(callbacks, change, ct).ConfigureAwait(false);
+            NacosConfigLog.ChangeDelivered(_logger, id, deliveredTo);
+        }
+        finally
+        {
+            delivery.Active = false;
+        }
+    }
+
+    private sealed class Delivery
+    {
+        public volatile bool Active = true;
     }
 
     private async Task<NacosConfigChange?> FetchChangeAsync(
@@ -1123,7 +1157,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
         var payload = new ClientConfigMetricPayload
         {
             ListenConfigSize = _listeners.Count.ToString(CultureInfo.InvariantCulture),
-            ClientVersion = _connection.ClientVersion,
+            ClientVersion = NacosGrpcConnection.ClientVersion,
             SnapshotDir = _snapshots?.SnapshotDirectory ?? string.Empty,
             AddressUrl = _connection.ServerList.Source ?? string.Empty,
             IsFixedServer = !_connection.ServerList.IsDynamic,
@@ -1495,7 +1529,7 @@ internal sealed class NacosConfigClient : INacosConfigClient, IDisposable
     /// <summary>
     /// Runs one periodic resynchronisation.
     /// </summary>
-    private void OnFuzzyWatchResyncTimer() => _ = ResyncFuzzyWatchesAsync();
+    private void OnFuzzyWatchResyncTimer() => _timerWork.Run(ResyncFuzzyWatchesAsync);
 
     /// <summary>
     /// Re-sends every watch so a push lost while the connection looked healthy is repaired.

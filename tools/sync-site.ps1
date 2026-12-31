@@ -17,31 +17,33 @@ if ($ReleaseTag -cmatch $stable -and [version]$Matches[1] -gt $minimum) {
     $minimum = [version]$Matches[1]
 }
 
-$packages = @(
-    'Lolitacoding.Nacos',
-    'Lolitacoding.Nacos.AspNetCore',
-    'Lolitacoding.Nacos.Extensions.Configuration',
-    'Lolitacoding.Nacos.Extensions.DependencyInjection',
-    'Lolitacoding.Nacos.Extensions.ServiceDiscovery'
-)
 $tags = git tag --list 'v*'
-if ($LASTEXITCODE) { throw 'Could not list release tags' }
+if (!$?) { throw 'Could not list release tags' }
 $candidates = foreach ($tag in $tags) {
     if ($tag -cmatch $stable -and [version]$Matches[1] -ge $minimum) { [version]$Matches[1] }
 }
 if (!$candidates) { throw "Missing release tags at or above v$minimum" }
 
-# NuGet indexes the five packages independently, sometimes minutes after publishing.
+# Never overwrite the previous deployment with an older version on a partial index response.
+$latest = $candidates | Sort-Object -Descending | Select-Object -First 1
+$version = $latest.ToString()
+$legacy = $latest -lt [version]'0.3.0'
+$packages = @(
+    'Lolitacoding.Nacos'
+    'Lolitacoding.Nacos.AspNetCore'
+    'Lolitacoding.Nacos.Extensions.Configuration'
+    'Lolitacoding.Nacos.Extensions.ServiceDiscovery'
+    if ($legacy) { 'Lolitacoding.Nacos.Extensions.DependencyInjection' }
+)
+
+# Each package gets its own NuGet index. Wait for the complete set for this stable tag.
 for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
     try {
-        $available = $candidates | Sort-Object -Descending
         foreach ($package in $packages) {
             $id = $package.ToLowerInvariant()
             $index = Invoke-RestMethod "https://api.nuget.org/v3-flatcontainer/$id/index.json" -TimeoutSec 20
-            $available = @($available | Where-Object { $index.versions -contains $_.ToString() })
-            if (!$available) { throw "Waiting for $package at v$minimum or later" }
+            if ($index.versions -cnotcontains $version) { throw "Waiting for $package at v$version" }
         }
-        $version = $available[0].ToString()
         break
     } catch {
         if ($attempt -eq $Attempts) { throw }
@@ -50,21 +52,29 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
     }
 }
 
-foreach ($package in $packages) {
-    if (!$html.Contains("https://www.nuget.org/packages/$package/$baseline")) {
-        throw "Missing NuGet link for $package"
-    }
+# Keep the checked-in 0.2 site usable offline. Switch the examples and package table together
+# when the four-package release is indexed, including on a manual deployment.
+if (!$legacy) {
+    $html = $html -creplace '(?s)<!-- before-0\.3 -->.*?<!-- /before-0\.3 -->', ''
+    $html = $html -creplace '(?s)<!-- since-0\.3\s(.*?)-->', '$1'
+    $html = $html.Replace('nacos-dotnet/blob/main/', "nacos-dotnet/blob/v$version/")
 }
 # Match whole version literals only. Server versions and code examples use independent values.
-$prefix = '(?:Lolitacoding\.Nacos |"softwareVersion": "|<span>v|--version |五个包均已发布 |[?]v=|nuget\.org/packages/Lolitacoding\.Nacos[.A-Za-z]*/|releases/tag/v)'
+$prefix = '(?:Lolitacoding\.Nacos |"softwareVersion": "|<span>v|--version |[?]v=|nuget\.org/packages/Lolitacoding\.Nacos[.A-Za-z]*/|releases/tag/v|nacos-dotnet/blob/v)'
 $pattern = '(?<=' + $prefix + ')' + [regex]::Escape($baseline) + '(?![\d.])'
-foreach ($file in 'index.html', '404.html') {
-    $path = Join-Path $Site $file
-    $content = Get-Content -LiteralPath $path -Raw
-    $content -creplace $pattern, $version | Set-Content -LiteralPath $path -NoNewline -Encoding utf8
+$html = $html -creplace $pattern, $version
+$expectedLinks = foreach ($package in $packages) { "https://www.nuget.org/packages/$package/$version" }
+$links = [regex]::Matches($html, 'https://www\.nuget\.org/packages/Lolitacoding\.Nacos[^"]+').Value | Sort-Object -Unique
+if (!$links -or (Compare-Object $expectedLinks $links -CaseSensitive)) {
+    throw "NuGet links in index.html do not match the v$version package set"
 }
+
+$errorPage = Join-Path $Site '404.html'
+$errorHtml = (Get-Content -LiteralPath $errorPage -Raw) -creplace $pattern, $version
 $map = Join-Path $Site 'sitemap.xml'
 $date = [DateTime]::UtcNow.ToString('yyyy-MM-dd')
-(Get-Content -LiteralPath $map -Raw) -replace '<lastmod>.*?</lastmod>', "<lastmod>$date</lastmod>" |
-    Set-Content -LiteralPath $map -NoNewline -Encoding utf8
+$sitemap = (Get-Content -LiteralPath $map -Raw) -replace '<lastmod>.*?</lastmod>', "<lastmod>$date</lastmod>"
+$html | Set-Content -LiteralPath $indexPath -NoNewline -Encoding utf8
+$errorHtml | Set-Content -LiteralPath $errorPage -NoNewline -Encoding utf8
+$sitemap | Set-Content -LiteralPath $map -NoNewline -Encoding utf8
 Write-Host "Pages release: v$version"

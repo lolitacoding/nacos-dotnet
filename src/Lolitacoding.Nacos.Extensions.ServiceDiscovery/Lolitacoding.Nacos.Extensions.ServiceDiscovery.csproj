@@ -12,7 +12,6 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Lolitacoding.Nacos\Lolitacoding.Nacos.csproj" />
-    <ProjectReference Include="..\Lolitacoding.Nacos.Extensions.DependencyInjection\Lolitacoding.Nacos.Extensions.DependencyInjection.csproj" />
   </ItemGroup>
 
   <ItemGroup>

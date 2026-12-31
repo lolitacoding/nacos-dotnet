@@ -2,7 +2,6 @@ using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Logging.Abstractions;
 
 namespace Lolitacoding.Nacos.Extensions.Configuration;
 
@@ -55,7 +54,7 @@ public static class NacosConfigurationExtensions
     /// Adds a Nacos configuration source bound to an <see cref="IConfiguration"/> section.
     /// </summary>
     /// <param name="builder">The configuration builder.</param>
-    /// <param name="section">The section to bind, for example <c>Nacos</c>.</param>
+    /// <param name="section">The source section containing <c>Client</c>, <c>DataIds</c> and an optional <c>GroupName</c>.</param>
     /// <returns>The builder, so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="NacosConfigurationException">The bound configuration is not usable.</exception>
@@ -71,13 +70,7 @@ public static class NacosConfigurationExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(section);
 
-        var options = new NacosConfigurationSourceOptions();
-        section.Bind(options);
-        options.Validate();
-
-        builder.Add(new NacosConfigurationSource(options));
-
-        return builder;
+        return builder.AddNacosConfiguration(options => Bind(section, options));
     }
 
     /// <summary>
@@ -127,7 +120,7 @@ public static class NacosConfigurationExtensions
     /// connects its diagnostics to the host's logging.
     /// </summary>
     /// <param name="builder">The host application builder.</param>
-    /// <param name="section">The section to bind, for example <c>Nacos</c>.</param>
+    /// <param name="section">The source section containing <c>Client</c>, <c>DataIds</c> and an optional <c>GroupName</c>.</param>
     /// <returns>The builder, so calls can be chained.</returns>
     /// <exception cref="ArgumentNullException">An argument is null.</exception>
     /// <exception cref="NacosConfigurationException">The bound configuration is not usable.</exception>
@@ -142,15 +135,17 @@ public static class NacosConfigurationExtensions
         ArgumentNullException.ThrowIfNull(builder);
         ArgumentNullException.ThrowIfNull(section);
 
-        var options = new NacosConfigurationSourceOptions();
-        section.Bind(options);
-        options.Validate();
+        return builder.AddNacosConfiguration(options => Bind(section, options));
+    }
 
-        ConnectLogging(builder, options);
-
-        builder.Configuration.Add(new NacosConfigurationSource(options));
-
-        return builder;
+    private static void Bind(IConfigurationSection section, NacosConfigurationSourceOptions options)
+    {
+        NacosOptionsBinder.Bind(section.GetSection(nameof(options.Client)), options.Client);
+        options.GroupName = section[nameof(options.GroupName)] ?? options.GroupName;
+        foreach (IConfigurationSection child in section.GetSection(nameof(options.DataIds)).GetChildren())
+        {
+            options.DataIds.Add(child.Value ?? string.Empty);
+        }
     }
 
     /// <summary>
@@ -173,8 +168,8 @@ public static class NacosConfigurationExtensions
         var deferred = new NacosDeferredLoggerFactory();
         options.LoggerFactory = deferred;
 
-        builder.Services.AddHostedService(provider => new NacosConfigurationLogBinder(
-            deferred,
-            provider.GetService<ILoggerFactory>() ?? NullLoggerFactory.Instance));
+        // AddHostedService deduplicates by implementation type. One binder connects all sources.
+        builder.Services.AddSingleton(deferred);
+        builder.Services.AddHostedService<NacosConfigurationLogBinder>();
     }
 }

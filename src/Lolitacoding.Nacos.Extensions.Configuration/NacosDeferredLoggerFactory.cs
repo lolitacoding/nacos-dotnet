@@ -50,15 +50,14 @@ internal sealed class NacosDeferredLoggerFactory : ILoggerFactory
 
         lock (_sync)
         {
-            var logger = new NacosDeferredLogger(this, categoryName);
-
-            // A logger created after the bind must not wait for the next one, so it is connected
-            // straight away.
+            // An explicit reload constructs a new client. Once bound, skip buffering and avoid
+            // retaining each replacement client's loggers for the lifetime of the host.
             if (_inner is not null)
             {
-                logger.Bind(_inner);
+                return _inner.CreateLogger(categoryName);
             }
 
+            var logger = new NacosDeferredLogger(this, categoryName);
             _loggers.Add(logger);
 
             return logger;
@@ -123,6 +122,7 @@ internal sealed class NacosDeferredLoggerFactory : ILoggerFactory
                 logger.Bind(inner);
             }
 
+            _loggers.Clear();
             replay = [.. _buffered];
             _buffered.Clear();
         }

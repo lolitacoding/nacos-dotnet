@@ -49,6 +49,7 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
     /// <inheritdoc />
     public override void Load()
     {
+        Watch next;
         Watch? previous;
         lock (_lifetime)
         {
@@ -57,12 +58,24 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
                 return;
             }
 
-            var next = new Watch(NacosClient.Create(_options.ToClientOptions(), loggerFactory: _options.LoggerFactory));
+            _options.ValidateSource();
+            next = new Watch(_options);
             try
             {
-                StartWatching(next);
+                // Optional permits a partial first load. Replacing a working view with a
+                // partially subscribed candidate would lose both data and future updates.
+                bool allowPartialLoad = _active is null && _options.Client.Optional;
+                StartWatching(next, allowPartialLoad);
                 lock (_sync)
                 {
+                    // The listener API isolates callback failures. A subscription handle alone
+                    // cannot prove its initial callback finished parsing the section.
+                    if (!allowPartialLoad && next.Keys.Any(key => !next.Sections.ContainsKey(key.DataId)))
+                    {
+                        throw new NacosConfigurationException(
+                            "A Nacos configuration listener failed to supply its initial value.");
+                    }
+
                     // Publish only after all data ids have been seeded. A failed reload leaves
                     // the previous view and its live listeners available to the host.
                     Data = Merge(next);
@@ -78,10 +91,11 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         }
 
         previous?.Dispose();
-        OnReload();
-        NacosConfigurationLog.Loaded(_logger, _options.DataIds.Count, Data.Count);
+
+        // IConfigurationRoot.Reload raises its own change notification after all providers load.
+        NacosConfigurationLog.Loaded(_logger, next.Keys.Length, Data.Count);
         NacosConfigurationLog.StartedWatching(
-            _logger, _options.DataIds.Count, string.Join(", ", _options.DataIds));
+            _logger, next.Keys.Length, string.Join(", ", next.Keys.Select(key => key.DataId)));
     }
 
     /// <inheritdoc />
@@ -104,45 +118,36 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         }
 
         previous?.Dispose();
-        NacosConfigurationLog.StoppedWatching(_logger, _options.DataIds.Count);
+        NacosConfigurationLog.StoppedWatching(_logger, previous?.Keys.Length ?? 0);
     }
 
-    private void StartWatching(Watch watch)
+    private void StartWatching(Watch watch, bool allowPartialLoad)
     {
         try
         {
-            watch.Client.ConnectAsync().GetAwaiter().GetResult();
+            watch.Client.ConnectModulesAsync(NacosModules.Config).GetAwaiter().GetResult();
         }
-        catch (NacosException ex) when (_options.Optional)
+        catch (NacosException ex) when (allowPartialLoad)
         {
             NacosConfigurationLog.ConnectFailed(_logger, ex.Message);
         }
 
-        foreach (string dataId in _options.DataIds)
+        foreach (NacosConfigKey key in watch.Keys)
         {
-            Subscribe(watch, dataId);
-        }
-    }
+            try
+            {
+                // Registering a listener also delivers the current value for the section.
+                IAsyncDisposable subscription = watch.Client.Config
+                    .AddListenerAsync(key, (change, _) => OnChangeAsync(watch, key.DataId, change))
+                    .GetAwaiter()
+                    .GetResult();
 
-    private void Subscribe(Watch watch, string dataId)
-    {
-        var key = new NacosConfigKey(dataId, _options.GroupName, _options.Namespace);
-
-        try
-        {
-            // Registering a listener also delivers the current value, so this both seeds the
-            // section and arranges to be told about later changes.
-            IAsyncDisposable subscription = watch.Client
-                .Config
-                .AddListenerAsync(key, (change, _) => OnChangeAsync(watch, dataId, change))
-                .GetAwaiter()
-                .GetResult();
-
-            watch.Subscriptions.Add(subscription);
-        }
-        catch (NacosException ex) when (_options.Optional)
-        {
-            NacosConfigurationLog.SubscribeFailed(_logger, dataId, ex.Message);
+                watch.Subscriptions.Add(subscription);
+            }
+            catch (NacosException ex) when (allowPartialLoad)
+            {
+                NacosConfigurationLog.SubscribeFailed(_logger, key.DataId, ex.Message);
+            }
         }
     }
 
@@ -187,13 +192,13 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         return Task.CompletedTask;
     }
 
-    private Dictionary<string, string?> Merge(Watch watch)
+    private static Dictionary<string, string?> Merge(Watch watch)
     {
         var merged = new Dictionary<string, string?>(StringComparer.Ordinal);
         // Later data ids take precedence over earlier ones.
-        foreach (string dataId in _options.DataIds)
+        foreach (NacosConfigKey key in watch.Keys)
         {
-            if (watch.Sections.TryGetValue(dataId, out Dictionary<string, string?>? section))
+            if (watch.Sections.TryGetValue(key.DataId, out Dictionary<string, string?>? section))
             {
                 foreach (KeyValuePair<string, string?> entry in section)
                 {
@@ -205,9 +210,12 @@ internal sealed class NacosConfigurationProvider : ConfigurationProvider, IDispo
         return merged;
     }
 
-    private sealed class Watch(NacosClient client) : IDisposable
+    private sealed class Watch(NacosConfigurationSourceOptions options) : IDisposable
     {
-        public NacosClient Client { get; } = client;
+        // The active merge order must survive changes to the options for a replacement load.
+        public NacosConfigKey[] Keys { get; } =
+            [.. options.DataIds.Select(id => new NacosConfigKey(id, options.GroupName))];
+        public NacosClient Client { get; } = NacosClient.Create(options.Client, loggerFactory: options.LoggerFactory);
         public List<IAsyncDisposable> Subscriptions { get; } = [];
         public Dictionary<string, Dictionary<string, string?>> Sections { get; } = new(StringComparer.Ordinal);
 

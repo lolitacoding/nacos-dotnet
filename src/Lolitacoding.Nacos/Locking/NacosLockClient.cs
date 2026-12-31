@@ -24,10 +24,7 @@ namespace Lolitacoding.Nacos.Locking;
 /// miss it.
 /// </para>
 /// <para>
-/// The client owns its module's connection rather than the factory owning it, and unlike
-/// configuration and naming that connection is opened on first use. A lock is usually taken by a
-/// small part of a process, so an application that never takes one should not have to carry a
-/// connection and a heartbeat for the module it does not use.
+/// Like other modules the lock connection is activated by first use or explicit preconnection.
 /// </para>
 /// </remarks>
 internal sealed class NacosLockClient : INacosLockClient, IDisposable
@@ -78,7 +75,8 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
     private readonly Dictionary<string, TaskCompletionSource<NacosLockNotificationType>> _waiters =
         new(StringComparer.Ordinal);
 
-    private bool _disposed;
+    private readonly Lazy<Task> _disposal;
+    private volatile bool _disposed;
 
     /// <summary>
     /// Initializes a new instance of the <see cref="NacosLockClient"/> class.
@@ -99,6 +97,7 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
         Random? random = null,
         INacosAuthProvider? authProvider = null)
     {
+        _disposal = new Lazy<Task>(DisposeCoreAsync);
         ArgumentNullException.ThrowIfNull(options);
         ArgumentNullException.ThrowIfNull(servers);
         ArgumentNullException.ThrowIfNull(channelFactory);
@@ -107,25 +106,16 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
 
         ILogger<NacosGrpcConnection> connectionLogger = loggerFactory.CreateLogger<NacosGrpcConnection>();
 
-        _connection = new NacosLazyModuleConnection(async ct =>
-        {
-            var connection = new NacosGrpcConnection(
-                options,
-                NacosConnectionModule.Lock,
-                servers,
-                channelFactory,
-                timeProvider,
-                connectionLogger,
-                random,
-                authProvider);
-
-            // The handler is attached before the handshake so a notification cannot arrive in the
-            // window between the server accepting the connection and the client listening on it.
-            connection.ServerRequestReceived += OnServerRequestAsync;
-
-            await connection.ConnectAsync(ct).ConfigureAwait(false);
-            return connection;
-        });
+        _connection = new NacosLazyModuleConnection(
+            options,
+            NacosConnectionModule.Lock,
+            servers,
+            channelFactory,
+            timeProvider,
+            connectionLogger,
+            random,
+            authProvider);
+        _connection.ServerRequestReceived += OnServerRequestAsync;
 
         _timeProvider = timeProvider;
         _logger = loggerFactory.CreateLogger<NacosLockClient>();
@@ -134,6 +124,12 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
         // renewal loops of the locks that are held.
         _locks = new NacosLockCoordinator(this, _owner, timeProvider, loggerFactory);
     }
+
+    internal Task ConnectAsync(CancellationToken ct) => _connection.ConnectAsync(ct);
+
+    internal NacosServerStatus ServerStatus => _connection.State == NacosTransportState.Connected
+        ? NacosServerStatus.Up
+        : NacosServerStatus.Down;
 
     /// <inheritdoc />
     public async Task<NacosLockResult> AcquireAsync(
@@ -228,7 +224,7 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
                 // the server would keep offering it a lock nobody is waiting for.
                 DropWaiter(key.Name, owner);
 
-                if (!acquired)
+                if (!acquired && !_disposed)
                 {
                     await WithdrawWaiterAsync(connection, key, owner).ConfigureAwait(false);
                 }
@@ -321,18 +317,11 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
     }
 
     /// <inheritdoc />
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync() => new(_disposal.Value);
+
+    private async Task DisposeCoreAsync()
     {
-        if (_disposed)
-        {
-            return;
-        }
-
         _disposed = true;
-
-        // The locks this client holds are given up before the connection is closed: its renewals
-        // would have nowhere to go, and every holder is told the lock is no longer its own.
-        _locks.Dispose();
 
         TaskCompletionSource<NacosLockNotificationType>[] waiters;
 
@@ -349,7 +338,10 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
             waiter.TrySetCanceled();
         }
 
-        await _connection.DisposeAsync().ConfigureAwait(false);
+        // End the holdings and cancel their renewals before closing the transport. Wait
+        // for both so no in-flight renewal can outlive the client.
+        await Task.WhenAll(_locks.DisposeAsync().AsTask(), _connection.DisposeAsync().AsTask())
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -359,8 +351,7 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
     /// A dependency injection container disposes its singletons synchronously by default, and a
     /// service that implements only <see cref="IAsyncDisposable"/> makes the container throw when it
     /// is disposed that way. Like the shared client, configuration and naming, the lock client is
-    /// therefore also synchronously disposable; the disposal closes in-process resources rather than
-    /// waiting on the server, so blocking briefly here is safe.
+    /// therefore also synchronously disposable. Shutdown waits for cancellation of pending renewals.
     /// </remarks>
     void IDisposable.Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
 
@@ -518,6 +509,7 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
 
         lock (_waitersGate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_waiters.TryGetValue(waitKey, out TaskCompletionSource<NacosLockNotificationType>? existing))
             {
                 replaced = existing;
@@ -587,6 +579,7 @@ internal sealed class NacosLockClient : INacosLockClient, IDisposable
 
         lock (_waitersGate)
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_waiters.TryGetValue(waitKey, out TaskCompletionSource<NacosLockNotificationType>? existing))
             {
                 if (existing.Task.IsCompletedSuccessfully)

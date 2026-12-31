@@ -9,8 +9,9 @@ namespace Lolitacoding.Nacos;
 /// Configures how a Nacos client connects to and communicates with a Nacos server.
 /// </summary>
 /// <remarks>
-/// The same options object is shared by the configuration centre and the naming service.
-/// Per-subsystem tuning lives on <see cref="Config"/> and <see cref="Naming"/>.
+/// A client takes a snapshot at creation. Module-specific settings live on <see cref="Config"/>,
+/// <see cref="Naming"/> and <see cref="AI"/>. Authentication and encryption provider instances
+/// supplied by the caller keep their identity and remain owned by the caller.
 /// </remarks>
 public sealed class NacosOptions
 {
@@ -346,6 +347,25 @@ public sealed class NacosOptions
     internal bool NamespaceWasConfigured { get; private set; }
 
     /// <summary>
+    /// Captures the settings for one root client. A bootstrap reload can reuse and modify the
+    /// source options while the active client's subscriptions and reconnects still need their
+    /// original settings. Copying the namespace field also preserves an implicit public tenant.
+    /// </summary>
+    internal NacosOptions Snapshot()
+    {
+        var copy = (NacosOptions)MemberwiseClone();
+        copy.ServerAddresses = [.. ServerAddresses];
+        copy.Oidc = Oidc?.Snapshot();
+        copy.Ram = Ram?.Snapshot();
+        copy.Reconnect = Reconnect.Snapshot();
+        copy.Config = Config.Snapshot();
+        copy.Naming = Naming.Snapshot();
+        copy.AI = AI.Snapshot();
+        copy.Tls = Tls.Snapshot();
+        return copy;
+    }
+
+    /// <summary>
     /// Validates the options and normalizes the values that have aliases.
     /// </summary>
     /// <exception cref="NacosConfigurationException">
@@ -430,10 +450,10 @@ public sealed class NacosOptions
                 "NacosOptions.RequestTimeout must be greater than zero.");
         }
 
-        if (ConnectionTimeout <= TimeSpan.Zero)
+        if (ConnectionTimeout.TotalMilliseconds is < 1 or > 4294967294)
         {
             throw new NacosConfigurationException(
-                "NacosOptions.ConnectionTimeout must be greater than zero.");
+                "NacosOptions.ConnectionTimeout must be between 1 and 4294967294 milliseconds.");
         }
 
         if (HealthCheckInterval.TotalMilliseconds is < 1 or > 4294967294)
@@ -591,6 +611,8 @@ public sealed class NacosReconnectOptions
     [Range(0.0, 1.0)]
     public double JitterFactor { get; set; } = 0.2;
 
+    internal NacosReconnectOptions Snapshot() => (NacosReconnectOptions)MemberwiseClone();
+
     /// <summary>
     /// Validates the reconnect policy.
     /// </summary>
@@ -691,7 +713,14 @@ public sealed class NacosConfigOptions
     /// assemblies, so the list is explicit; the first provider with a matching name wins.
     /// </para>
     /// </remarks>
-    public IList<INacosConfigEncryptionProvider> EncryptionProviders { get; } = [];
+    public IList<INacosConfigEncryptionProvider> EncryptionProviders { get; private set; } = [];
+
+    internal NacosConfigOptions Snapshot()
+    {
+        var copy = (NacosConfigOptions)MemberwiseClone();
+        copy.EncryptionProviders = [.. EncryptionProviders];
+        return copy;
+    }
 
     /// <summary>
     /// Validates the configuration options.
@@ -865,6 +894,8 @@ public sealed class NacosAIOptions
     /// </para>
     /// </remarks>
     public NacosAITransportMode? AgentTransportMode { get; set; }
+
+    internal NacosAIOptions Snapshot() => (NacosAIOptions)MemberwiseClone();
 
     /// <summary>
     /// Resolves the transport one AI resource is read over.
@@ -1054,6 +1085,8 @@ public sealed class NacosNamingOptions
     /// </remarks>
     public bool PushEmptyProtection { get; set; }
 
+    internal NacosNamingOptions Snapshot() => (NacosNamingOptions)MemberwiseClone();
+
     /// <summary>
     /// Validates the naming options.
     /// </summary>
@@ -1134,6 +1167,8 @@ public sealed class NacosOidcOptions
     /// Gets or sets the token endpoint, skipping OIDC discovery when it is set.
     /// </summary>
     public string? TokenEndpoint { get; set; }
+
+    internal NacosOidcOptions Snapshot() => (NacosOidcOptions)MemberwiseClone();
 
     /// <summary>
     /// Validates the OpenID Connect settings.
@@ -1218,6 +1253,8 @@ public sealed class NacosRamOptions
     /// secret key signs directly, which is the legacy scheme.
     /// </remarks>
     public string? SignatureRegionId { get; set; }
+
+    internal NacosRamOptions Snapshot() => (NacosRamOptions)MemberwiseClone();
 
     /// <summary>
     /// Validates the RAM settings.

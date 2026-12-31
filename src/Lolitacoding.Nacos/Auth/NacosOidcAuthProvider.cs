@@ -27,7 +27,7 @@ namespace Lolitacoding.Nacos.Auth;
 /// the provider.
 /// </para>
 /// </remarks>
-internal sealed class NacosOidcAuthProvider : INacosAuthProvider
+internal sealed class NacosOidcAuthProvider : INacosAuthProvider, IAsyncDisposable
 {
     /// <summary>
     /// The shortest interval between two token requests that follow a rejection, in seconds.
@@ -48,7 +48,7 @@ internal sealed class NacosOidcAuthProvider : INacosAuthProvider
     private readonly string _scope;
     private readonly string? _issuerUri;
     private readonly string? _configuredTokenEndpoint;
-    private readonly SemaphoreSlim _gate = new(1, 1);
+    private readonly NacosTokenRefreshGate _refresh = new();
 
     private string? _accessToken;
     private long _expiresAtTicks;
@@ -91,6 +91,7 @@ internal sealed class NacosOidcAuthProvider : INacosAuthProvider
     /// <inheritdoc />
     public async ValueTask<string?> GetAccessTokenAsync(CancellationToken ct = default)
     {
+        _refresh.ThrowIfDisposed();
         string? cached = Volatile.Read(ref _accessToken);
 
         if (cached is not null && _timeProvider.GetUtcNow().UtcTicks < Volatile.Read(ref _expiresAtTicks))
@@ -98,29 +99,25 @@ internal sealed class NacosOidcAuthProvider : INacosAuthProvider
             return cached;
         }
 
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
-        try
+        return await _refresh.RunAsync(RefreshAsync, ct).ConfigureAwait(false);
+    }
+
+    private async Task<string?> RefreshAsync(CancellationToken ct)
+    {
+        // Another caller may have fetched a token while this one waited for the gate.
+        string? cached = _accessToken;
+        if (cached is not null && _timeProvider.GetUtcNow().UtcTicks < _expiresAtTicks)
         {
-            // Another caller may have fetched a token while this one waited for the gate.
-            cached = _accessToken;
-            if (cached is not null && _timeProvider.GetUtcNow().UtcTicks < _expiresAtTicks)
-            {
-                return cached;
-            }
-
-            bool force = _refreshRequested;
-            _refreshRequested = false;
-
-            string? refreshed = await FetchTokenAsync(force, ct).ConfigureAwait(false);
-
-            // A suppressed refresh returns null. The token that was just rejected is still the
-            // best available credential; sending nothing would guarantee an anonymous request.
-            return refreshed ?? Volatile.Read(ref _accessToken);
+            return cached;
         }
-        finally
-        {
-            _gate.Release();
-        }
+
+        bool force = _refreshRequested;
+        _refreshRequested = false;
+
+        string? refreshed = await FetchTokenAsync(force, ct).ConfigureAwait(false);
+
+        // A suppressed refresh leaves the previous credential available to the caller.
+        return refreshed ?? Volatile.Read(ref _accessToken);
     }
 
     /// <inheritdoc />
@@ -133,7 +130,10 @@ internal sealed class NacosOidcAuthProvider : INacosAuthProvider
     }
 
     /// <inheritdoc />
-    public void Dispose() => _gate.Dispose();
+    public void Dispose() => _refresh.Dispose();
+
+    /// <inheritdoc />
+    public ValueTask DisposeAsync() => _refresh.DisposeAsync();
 
     /// <summary>
     /// Requests a token, rate-limiting the request that follows a rejection.
@@ -156,8 +156,10 @@ internal sealed class NacosOidcAuthProvider : INacosAuthProvider
         }
 
         string endpoint = _tokenEndpoint ?? await DiscoverAsync(ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
 
         OidcTokenResponse? token = await RequestTokenAsync(endpoint, ct).ConfigureAwait(false);
+        ct.ThrowIfCancellationRequested();
 
         if (token is null || string.IsNullOrEmpty(token.AccessToken))
         {

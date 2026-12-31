@@ -1622,7 +1622,7 @@ public sealed class NacosNamingClientTests
     {
         private readonly Queue<FakeNacosDuplexStream> _streams;
         private readonly List<FakeNacosChannel> _channels = [];
-        private readonly NacosGrpcConnection _connection;
+        private readonly NacosLazyModuleConnection _connection;
 
         private FakeNacosDuplexStream _currentStream = null!;
 
@@ -1673,7 +1673,7 @@ public sealed class NacosNamingClientTests
                 },
             };
 
-            _connection = new NacosGrpcConnection(
+            _connection = new NacosLazyModuleConnection(
                 options,
                 NacosConnectionModule.Naming,
                 [Server],

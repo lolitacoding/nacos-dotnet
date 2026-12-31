@@ -18,9 +18,9 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Deliberately the core library only: the DI and configuration packages pull in
-         reflection-based binding that is out of scope for an AOT proof. -->
     <ProjectReference Include="..\..\src\Lolitacoding.Nacos\Lolitacoding.Nacos.csproj" />
+    <PackageReference Include="Microsoft.Extensions.Configuration" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
 
 </Project>
