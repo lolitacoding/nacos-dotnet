@@ -1,6 +1,6 @@
 # 0.3.0 包结构与客户端接入整理计划
 
-> `0.3.0` 已完成 P0–P4 的开发、本地验证和远程 CI，正在执行 P5 发布流程。上一正式版本为 `0.2.0`。
+> `0.3.0` 已完成 P0–P4 的开发、本地验证和远程 CI。P5 的预览发布、官方源四包消费及正式版 API 基线晋升已完成，正在执行正式发布流程。上一正式版本为 `0.2.0`。
 > 下文保留规划时的基线和目标。最终 API、迁移步骤及本地验证结果见[迁移指南](migration-to-0.3.0.md)和[变更记录](../CHANGELOG.md#local-validation)。
 
 ## 1. 版本目标与已确定决策
@@ -241,8 +241,11 @@ AI、Lock 的既有延迟创建路径也纳入检查：创建连接后 `ConnectA
 - [x] bootstrap 配置、所有权和 AOT 路径明确，示例与新接入方式一致。
 - [x] 第 7 节当前版本文档更新完毕，历史发布记录保留。
 - [x] 本地 Release 构建、全量单元测试、既有集成矩阵、Linux x64 Native AOT、四包消费及 Pages 离线切换验证通过。
-- [x] 开发提交 `b53f5af` 的远程 CI 与 Windows Native AOT 验证通过。
+- [x] 开发提交 `6c61c7a` 的八项远程 CI 与 Windows Native AOT 验证通过，PR #4 已合并。
 - [x] 预览版和正式版迁移说明完整，外部 Aspire 兼容状态如实记录。
+- [x] `v0.3.0-preview.1` 标签流水线全部十项任务通过，四包与 GitHub Release 已发布。
+- [x] 预览版四包均已在 NuGet 官方源索引，四个独立消费端使用全新缓存完成还原、Release 构建及运行。
+- [x] 正式版公共 API 已晋升到四份 Shipped 基线，四份 Unshipped 仅保留 `#nullable enable`；Release 构建与 1,170 项单元测试通过。
 - [ ] 正式发布使用实际通过的验证结果更新 changelog，站点仅展示已可获取的稳定版本。
 
 本版不实现 AI/MCP 执行适配、bootstrap 自动共享、统一主动探测、更多 NuGet 拆分或新的客户端池/命名客户端体系。包体、依赖数量和连接数量分别记录，不能将合包宣传成减少所有依赖，也不能将按需连接宣传成完全零对象或零内存开销。
@@ -269,4 +272,9 @@ AI、Lock 的既有延迟创建路径也纳入检查：创建连接后 `ConnectA
 
 本地包通过 `MinVerVersionOverride` 验证预览及正式版本形态。Windows Native AOT 使用远程 Windows runner 验证。2026-12-31，提交 `b53f5af` 的八项远程验证全部通过，覆盖 1,170 项单元测试、149 项集成测试、Windows x64 Native AOT 发布、四对包及四个独立消费端。[PR 验证流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373)
 
-P5 还包括预览发布、官方源消费、正式版 API 基线晋升、正式发布及 Pages 索引验证。
+后续开发提交 `6c61c7a` 的[八项远程验证](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52958534051)全部通过，PR #4 已合并到 `main`。
+`v0.3.0-preview.1` 的[标签流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52961842439)全部十项任务成功，包含 NuGet 发布与 GitHub Release。
+随后执行 `tools/test-packages.ps1 -FromNuGet -Version 0.3.0-preview.1`，四包从官方源完成独立消费验收，精确版本页面全部可访问。
+正式版基线晋升后的本地 Release 构建零警告、零错误，1,170 项单元测试全部通过且无跳过。
+
+P5 剩余正式提交的远程 CI、`v0.3.0` 发布、稳定版官方源消费及 Pages 线上验收。

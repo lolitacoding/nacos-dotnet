@@ -716,7 +716,9 @@ Lolitacoding.Nacos.Client.NacosClient
 Lolitacoding.Nacos.Client.NacosClient.AI.get -> Lolitacoding.Nacos.AI.INacosAIClient!
 Lolitacoding.Nacos.Client.NacosClient.Config.get -> Lolitacoding.Nacos.Config.INacosConfigClient!
 Lolitacoding.Nacos.Client.NacosClient.ConnectAsync(System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
+Lolitacoding.Nacos.Client.NacosClient.ConnectModulesAsync(Lolitacoding.Nacos.NacosModules modules, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task!
 Lolitacoding.Nacos.Client.NacosClient.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Lolitacoding.Nacos.Client.NacosClient.GetServerStatus(Lolitacoding.Nacos.NacosModules module) -> Lolitacoding.Nacos.NacosServerStatus
 Lolitacoding.Nacos.Client.NacosClient.Lock.get -> Lolitacoding.Nacos.Locking.INacosLockClient!
 Lolitacoding.Nacos.Client.NacosClient.Naming.get -> Lolitacoding.Nacos.Naming.INacosNamingClient!
 Lolitacoding.Nacos.Config.INacosConfigClient
@@ -838,6 +840,8 @@ Lolitacoding.Nacos.Config.NacosConfigWatchRemoved.Key.get -> Lolitacoding.Nacos.
 Lolitacoding.Nacos.Config.NacosConfigWatchRemoved.Key.init -> void
 Lolitacoding.Nacos.Config.NacosConfigWatchRemoved.NacosConfigWatchRemoved(string! GroupKeyPattern, Lolitacoding.Nacos.Config.NacosConfigKey! Key) -> void
 Lolitacoding.Nacos.Diagnostics.NacosDiagnostics
+Lolitacoding.Nacos.Extensions.DependencyInjection.NacosHealthChecksBuilderExtensions
+Lolitacoding.Nacos.Extensions.DependencyInjection.NacosServiceCollectionExtensions
 Lolitacoding.Nacos.Locking.INacosLockClient
 Lolitacoding.Nacos.Locking.INacosLockClient.AcquireAsync(Lolitacoding.Nacos.Locking.NacosLockKey! key, Lolitacoding.Nacos.Locking.NacosLockAcquireOptions? options = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Lolitacoding.Nacos.Locking.NacosLockResult!>!
 Lolitacoding.Nacos.Locking.INacosLockClient.CancelWaitAsync(Lolitacoding.Nacos.Locking.NacosLockKey! key, string? owner = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Lolitacoding.Nacos.Locking.NacosLockResult!>!
@@ -946,6 +950,12 @@ Lolitacoding.Nacos.NacosException.NacosException(int errorCode, string! message)
 Lolitacoding.Nacos.NacosException.NacosException(int errorCode, string! message, System.Exception? innerException) -> void
 Lolitacoding.Nacos.NacosException.NacosException(string! message) -> void
 Lolitacoding.Nacos.NacosException.NacosException(string! message, System.Exception? innerException) -> void
+Lolitacoding.Nacos.NacosModules
+Lolitacoding.Nacos.NacosModules.AI = 8 -> Lolitacoding.Nacos.NacosModules
+Lolitacoding.Nacos.NacosModules.Config = 1 -> Lolitacoding.Nacos.NacosModules
+Lolitacoding.Nacos.NacosModules.Lock = 4 -> Lolitacoding.Nacos.NacosModules
+Lolitacoding.Nacos.NacosModules.Naming = 2 -> Lolitacoding.Nacos.NacosModules
+Lolitacoding.Nacos.NacosModules.None = 0 -> Lolitacoding.Nacos.NacosModules
 Lolitacoding.Nacos.NacosNamingOptions
 Lolitacoding.Nacos.NacosNamingOptions.DefaultCluster.get -> string!
 Lolitacoding.Nacos.NacosNamingOptions.DefaultCluster.set -> void
@@ -1259,6 +1269,7 @@ const Lolitacoding.Nacos.AI.NacosMcpStatus.Deprecated = "deprecated" -> string!
 const Lolitacoding.Nacos.Config.NacosConfigEncryptionFilter.FilterName = "Lolitacoding.Nacos.Config.NacosConfigEncryptionFilter" -> string!
 const Lolitacoding.Nacos.Diagnostics.NacosDiagnostics.ActivitySourceName = "Lolitacoding.Nacos" -> string!
 const Lolitacoding.Nacos.Diagnostics.NacosDiagnostics.MeterName = "Lolitacoding.Nacos" -> string!
+const Lolitacoding.Nacos.Extensions.DependencyInjection.NacosServiceCollectionExtensions.HttpClientName = "Lolitacoding.Nacos" -> string!
 const Lolitacoding.Nacos.Locking.NacosLockTypes.Mutex = "NACOS_LOCK" -> string!
 const Lolitacoding.Nacos.Locking.NacosLockTypes.NonReentrant = "NON_REENTRANT" -> string!
 const Lolitacoding.Nacos.Locking.NacosLockTypes.Reentrant = "REENTRANT" -> string!
@@ -1346,6 +1357,11 @@ static Lolitacoding.Nacos.Config.NacosConfigWatchRemoved.operator !=(Lolitacodin
 static Lolitacoding.Nacos.Config.NacosConfigWatchRemoved.operator ==(Lolitacoding.Nacos.Config.NacosConfigWatchRemoved? left, Lolitacoding.Nacos.Config.NacosConfigWatchRemoved? right) -> bool
 static Lolitacoding.Nacos.Diagnostics.NacosDiagnostics.ActivitySource.get -> System.Diagnostics.ActivitySource!
 static Lolitacoding.Nacos.Diagnostics.NacosDiagnostics.Meter.get -> System.Diagnostics.Metrics.Meter!
+static Lolitacoding.Nacos.Extensions.DependencyInjection.NacosHealthChecksBuilderExtensions.AddNacosHealthCheck(this Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder! builder, Lolitacoding.Nacos.NacosModules requiredModules, string! name = "nacos", Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus? failureStatus = null, System.Collections.Generic.IEnumerable<string!>? tags = null) -> Microsoft.Extensions.DependencyInjection.IHealthChecksBuilder!
+static Lolitacoding.Nacos.Extensions.DependencyInjection.NacosServiceCollectionExtensions.AddNacos(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Lolitacoding.Nacos.Extensions.DependencyInjection.NacosServiceCollectionExtensions.AddNacos(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Microsoft.Extensions.Configuration.IConfigurationSection! section) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Lolitacoding.Nacos.Extensions.DependencyInjection.NacosServiceCollectionExtensions.AddNacos(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, System.Action<Lolitacoding.Nacos.NacosOptions!>! configure) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Lolitacoding.Nacos.Extensions.DependencyInjection.NacosServiceCollectionExtensions.AddNacosHostedService(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services, Lolitacoding.Nacos.NacosModules modules = Lolitacoding.Nacos.NacosModules.None) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
 static Lolitacoding.Nacos.Locking.NacosLockKey.operator !=(Lolitacoding.Nacos.Locking.NacosLockKey? left, Lolitacoding.Nacos.Locking.NacosLockKey? right) -> bool
 static Lolitacoding.Nacos.Locking.NacosLockKey.operator ==(Lolitacoding.Nacos.Locking.NacosLockKey? left, Lolitacoding.Nacos.Locking.NacosLockKey? right) -> bool
 static Lolitacoding.Nacos.Locking.NacosLockResult.operator !=(Lolitacoding.Nacos.Locking.NacosLockResult? left, Lolitacoding.Nacos.Locking.NacosLockResult? right) -> bool
