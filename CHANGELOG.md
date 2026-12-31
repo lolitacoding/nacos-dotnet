@@ -1,9 +1,9 @@
 # Changelog
 
-## 0.3.0 · Unreleased
+## [0.3.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0) · 2026-12-31
 
 This version targets **.NET 11** and **Nacos 3.x**. See the
-[migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
+[migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/v0.3.0/docs/migration-to-0.3.0.md)
 for the assembly, API and configuration changes.
 
 ### Breaking changes
@@ -60,6 +60,25 @@ For the stable release, the approved API declarations were promoted to the four 
 shipped baselines. The resulting Release solution build passed with zero warnings and errors,
 and all 1,170 unit tests passed without skips. The local preview and stable package versions
 above were produced with a MinVer override; published versions come from their release tags.
+
+The [stable tag workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52970846295)
+passed all ten jobs on commit `f7932b4`, including 1,170 unit tests, 149 integration cases,
+Windows x64 Native AOT publication, four package-pair checks, four isolated consumer runs,
+NuGet publication and the stable GitHub Release.
+
+### Published packages and website
+
+All four `0.3.0` package pages are available on nuget.org. Running
+`tools/test-packages.ps1 -FromNuGet -Version 0.3.0` passed the four isolated consumers' restore,
+Release build and runtime checks using only nuget.org and a fresh package cache. All builds
+completed with zero warnings and errors, with no retired DI package or SDK version drift.
+
+The [Pages deployment](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52972855836)
+completed after all four stable packages were indexed. The
+[live website](https://lolitacoding.github.io/nacos-dotnet/) passed 55 checks covering the four
+package links, both installation commands, tagged documentation, 0.3.0 content, static assets,
+404 page, robots and sitemap. Browser checks also passed for theme switching, all four code
+panels, arrow-key switching between code panels and installation-command copy feedback.
 
 ## [0.3.0-preview.1](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0-preview.1) · 2026-12-31
 
