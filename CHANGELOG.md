@@ -1,6 +1,6 @@
 # Changelog
 
-## [0.3.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0) · 2026-12-31
+## 0.3.0 · Unreleased
 
 This version targets **.NET 11** and **Nacos 3.x**. See the
 [migration guide](https://github.com/lolitacoding/nacos-dotnet/blob/main/docs/migration-to-0.3.0.md)
