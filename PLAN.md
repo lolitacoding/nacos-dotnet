@@ -182,7 +182,7 @@ INacosClientFactory / NacosClient
 - [x] 完成四包划分、主包 DI/Hosting/健康检查整合、按需连接与配置源重载。[0.3.0 迁移指南](docs/migration-to-0.3.0.md)
 - [x] Release 构建零警告零错误，1,170 项单元测试和既有 CI 矩阵的 149 项集成测试全部通过，覆盖 Nacos 3.0.2、3.2.4、3.3.0。Linux x64 Native AOT、预览及正式版本地四包独立消费和 Pages 离线切换验证通过。[本地验证记录](CHANGELOG.md#local-validation)
 - [x] 提交 `b53f5af` 的远程 CI 八项验证全部通过，包括 Windows x64 Native AOT、1,170 项单元测试、149 项集成测试和四包消费验证。[PR 验证流水线](https://github.com/lolitacoding/nacos-dotnet/actions/runs/52953012373)
-- [ ] 执行完整 CI 与预览版、正式版发布流程，核对 NuGet 实际消费及官网索引。[发布流程](docs/releasing.md)
+- [x] 完成预览版与正式版发布及官方 NuGet 四包独立消费验证；正式标签 `v0.3.0` 的十项 CI 全部通过，官网已切换到 `0.3.0` 并通过 55 项线上检查及浏览器交互验收。[发布验收记录](docs/plan-0.3.0.md#正式发布验收记录)
 
 ### 后续（v1 之后）
 - 在真实阿里云 MSE 环境验证 RAM 签名。
