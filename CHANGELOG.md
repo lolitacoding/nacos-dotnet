@@ -4,8 +4,8 @@
 
 ## [AI-0.3.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/ai-v0.3.0) · 2027-01-02
 
-This entry prepares the first `Lolitacoding.Nacos.Extensions.AI` release. It depends on the
-published `Lolitacoding.Nacos` 0.3.0 package. The four SDK packages and their existing
+The first `Lolitacoding.Nacos.Extensions.AI` release depends on the
+`Lolitacoding.Nacos` 0.3.0 package. The four SDK packages and their existing
 `v0.3.0` release remain unchanged; `ai-v0.3.0` publishes only the new adapter.
 
 ### Features and fixes
@@ -45,7 +45,6 @@ published `Lolitacoding.Nacos` 0.3.0 package. The four SDK packages and their ex
   separately propagated label before asserting its resolved version.
 - The Windows x64 trimmed sample and Linux x64 Native AOT sample completed with JSON
   reflection disabled. The native executable also reported dynamic code support disabled.
-  Windows Native AOT publication and execution remain a required CI gate.
 - An isolated consumer restored the local AI 0.3.0 package with the published core 0.3.0
   package, then built and ran with zero warnings and errors. Its dependency graph contained
   the expected core and AI assemblies without the retired standalone DI package.
@@ -54,6 +53,14 @@ published `Lolitacoding.Nacos` 0.3.0 package. The four SDK packages and their ex
   so the historical SDK release notes are preserved.
 - All 21 offline release-note regression cases, Pages checks, workflow lint and simulated
   SDK/AI release branches passed.
+
+### CI validation
+
+The [PR #8 workflow](https://github.com/lolitacoding/nacos-dotnet/actions/runs/53253999969)
+passed all eight verification jobs on 2027-01-02. Its test reports confirmed 1,232 unit tests
+and 149 integration cases passed with zero failures or skips. The Windows x64 Native AOT
+job published and ran the AI smoke sample successfully, with both dynamic code support
+and JSON reflection disabled.
 
 ## [0.3.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0) · 2026-12-31
 

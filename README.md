@@ -11,9 +11,8 @@ service registration & discovery, distributed locking, and the AI registry.
 ## Install
 
 In a .NET 11 project, the following command selects the latest stable main package on NuGet.
-This branch also prepares the first `Lolitacoding.Nacos.Extensions.AI` release at **0.3.0**,
-compatible with the published main package at **0.3.0**. The AI package has not yet been
-published; use its local package feed until the independent AI release completes.
+The `Lolitacoding.Nacos.Extensions.AI` **0.3.0** adapter integrates `Microsoft.Extensions.AI`
+with the main package at **0.3.0**.
 [Package verification](docs/releasing.md#package-verification)
 
 ```sh
@@ -53,7 +52,7 @@ For a local Nacos server, expose HTTP (8848) and client gRPC (9848).
 | [`Lolitacoding.Nacos.Extensions.AI`](src/Lolitacoding.Nacos.Extensions.AI/README.md) | Use Nacos prompts in `IChatClient` pipelines and discover executable remote MCP tools for `Microsoft.Extensions.AI`. |
 | [`Lolitacoding.Nacos.AspNetCore`](src/Lolitacoding.Nacos.AspNetCore/README.md) | Register the Web server's bound address and deregister on shutdown. |
 
-The prepared AI adapter can be installed from a feed containing the new package:
+Install the AI adapter with its exact version:
 
 ```sh
 dotnet add package Lolitacoding.Nacos.Extensions.AI --version 0.3.0
