@@ -6,6 +6,7 @@ $files = 'index.html', '404.html', 'sitemap.xml'
 $paths = foreach ($file in $files) { Join-Path $site $file }
 $requests = [Collections.Generic.List[string]]::new()
 $di = 'lolitacoding.nacos.extensions.dependencyinjection'
+$ai = 'lolitacoding.nacos.extensions.ai'
 $config = 'lolitacoding.nacos.extensions.configuration'
 $missing = $null
 $offline = $false
@@ -20,15 +21,18 @@ function Invoke-RestMethod($Uri, $TimeoutSec) {
 }
 function Start-Sleep($Seconds) { } # Skip the normal retry delay.
 
-function Test-Release([string] $Version, [int] $PackageCount) {
+function Test-Release([string] $Version, [int] $PackageCount, [string] $ReleaseTag) {
     $requests.Clear()
-    & $sync -Site $site
+    & $sync -Site $site -ReleaseTag $ReleaseTag
     $html = (Get-Content -LiteralPath $paths[0] -Raw) -replace '(?s)<!--.*?-->', ''
     $errorPage = Get-Content -LiteralPath $paths[1] -Raw
     $map = Get-Content -LiteralPath $paths[2] -Raw
-    $legacy = $PackageCount -eq 5
+    $legacy = [version]$Version -lt [version]'0.3.0'
+    $withAI = [version]$Version -gt [version]'0.3.0'
     if ($requests.Count -ne $PackageCount -or $requests.Contains($di) -ne $legacy -or
         $html.Contains('Extensions.DependencyInjection/') -ne $legacy -or
+        $requests.Contains($ai) -ne $withAI -or
+        $html.Contains('Extensions.AI/') -ne $withAI -or
         $html.Contains('client.ConnectAsync();') -ne $legacy -or
         $html.Contains('AddNacosHostedService') -eq $legacy -or
         $html.Contains('IHealthCheckPublisher') -eq $legacy -or
@@ -61,8 +65,9 @@ try {
     foreach ($file in $files) {
         Copy-Item -LiteralPath (Join-Path $PSScriptRoot "../site/$file") -Destination $site
     }
-    $fixtureTags = @('v0.2.0', 'v0.3.0-preview.1', 'v2.0.0-beta', 'v0.4.0+build', 'v1.0', 'V1.0.0')
+    $fixtureTags = @('v0.2.0', 'v0.3.0-preview.1', 'v2.0.0-beta', 'v0.4.0+build', 'v1.0', 'V1.0.0', 'ai-v9.9.9')
     Test-Release '0.2.0' 5
+    Test-Release '0.2.0' 5 'ai-v9.9.9'
     $fixtureTags += 'v0.2.1'
     $missing = $di
     Test-Unavailable 'v0.2.1' 'Waiting for Lolitacoding.Nacos.Extensions.DependencyInjection'
@@ -77,10 +82,13 @@ try {
     $missing = $di
     Test-Release '0.3.0' 4
     $fixtureTags += 'v0.3.10', 'v0.3.9'
+    $missing = $ai
+    Test-Unavailable 'v0.3.10' 'Waiting for Lolitacoding.Nacos.Extensions.AI'
+    $missing = $null
     $offline = $true
     Test-Unavailable 'v0.3.10' 'NuGet unavailable'
     $offline = $false
-    Test-Release '0.3.10' 4
+    Test-Release '0.3.10' 5
     Write-Host 'Pages version selection and rendering passed.'
 } finally {
     Remove-Item -LiteralPath $paths -ErrorAction SilentlyContinue

@@ -9,6 +9,97 @@ The main package supplies `AddNacos`, `AddNacosHostedService` and `AddNacosHealt
 raise `NacosConfigurationException` when creating a client or adding a configuration source. DI
 reports the same validation failures through `OptionsValidationException` when resolving options.
 
+## Microsoft Extensions AI
+
+`Lolitacoding.Nacos.Extensions.AI` adds `AddNacosAI()`, prompt adapters and an MCP client factory.
+Configure its shared registry client through the existing `NacosOptions` and `NacosAIOptions`.
+`AddNacosAI()` registers no hosted startup service. Both registry reads and MCP connections begin
+on demand. Use `AddNacosHostedService(NacosModules.AI)` separately for registry preconnection.
+
+The remote MCP server uses the named HTTP client
+`NacosAIServiceCollectionExtensions.McpHttpClientName`. Configure credentials or HTTP handlers
+for that server separately from registry authentication:
+
+```csharp
+using Lolitacoding.Nacos.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+
+services.AddNacosAI();
+services.AddHttpClient(NacosAIServiceCollectionExtensions.McpHttpClientName, client =>
+{
+    client.DefaultRequestHeaders.Add("X-Api-Key", "application-managed-key");
+});
+```
+
+Discovered MCP headers use their explicit `Value` or `DefaultValue`. When both are absent,
+the adapter leaves the header to the named client or an authentication handler, including
+descriptors whose `IsRequired` flag is set.
+
+`NacosPromptChatClientOptions` controls the prompt middleware:
+
+| Property | Default | Behavior |
+| --- | --- | --- |
+| `Version` | `null` | Pin a registry version; the registry gives this priority over a label. |
+| `Label` | `null` | Resolve a label, or use the registry's latest version when neither selector is set. |
+| `Role` | `ChatRole.System` | Role of the message prepended to the request. |
+| `Arguments` | `null` | Ordinal placeholder values; non-null values override registered variable defaults. |
+
+Set these through `UseNacosPrompt("assistant", options => ...)` or pass them to
+`NacosPromptChatClient` directly. Both response paths resolve the selected prompt per request.
+A null argument is treated as missing and uses any registered default; an empty string is a valid override.
+
+The MCP factory takes an optional version and SDK `McpClientOptions` in `ConnectAsync`.
+It returns a caller-owned `NacosMcpSession` whose `Client` property exposes the SDK client.
+Keep the session alive while its tools are in use, then dispose it to release both the SDK
+session and its HTTP transport resources.
+
+The factory uses the first frontend endpoint, or the first backend endpoint for an unbridged
+server without frontend endpoints. The endpoint's `Path` takes precedence over
+`RemoteServerConfig.ExportPath`. An explicit `?query` replaces the query in `Address`; a path
+without `?` retains it, and a trailing `?` clears it. Existing percent escapes are preserved.
+See the [AI adapter guide](../src/Lolitacoding.Nacos.Extensions.AI/README.md).
+
+### AI serialization under Native AOT
+
+The AI adapter enables AOT and trim analyzers. MCP protocol messages and built-in AI content
+use the SDKs' generated JSON contracts. For dynamic tools, prefer `JsonElement` argument
+values, which the MCP SDK forwards as JSON without inspecting arbitrary CLR types. Clone
+elements when they must outlive the `JsonDocument` that produced them.
+
+If a tool argument contains an application DTO, add its source-generated context to the
+MCP SDK options and pass them when discovering tools:
+
+```csharp
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using ModelContextProtocol;
+using ModelContextProtocol.Client;
+
+var serializerOptions = new JsonSerializerOptions(McpJsonUtilities.DefaultOptions);
+serializerOptions.TypeInfoResolverChain.Insert(0, ToolJsonContext.Default);
+IList<McpClientTool> tools = await session.Client.ListToolsAsync(
+    new RequestOptions { JsonSerializerOptions = serializerOptions });
+
+// Argument values of this type now have an explicit serialization contract.
+internal sealed record Location(string City);
+
+[JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase)]
+[JsonSerializable(typeof(Location))]
+internal partial class ToolJsonContext : JsonSerializerContext
+{
+}
+```
+
+Copying the SDK defaults retains its protocol, object and built-in AI contracts. A new
+`JsonSerializerOptions` without a resolver cannot serialize arbitrary DTOs when JSON
+reflection is disabled. Custom result processing and the chosen model provider must supply
+their own generated contracts where required.
+
+The [AI AOT sample](../samples/Sample.ExtensionsAI.Aot/README.md) sets
+`JsonSerializerIsReflectionEnabledByDefault` to `false` and runs a deterministic HTTP
+registry/MCP fixture, normal function invocation and normal/streaming prompt middleware
+without external services.
+
 ## Host startup and readiness
 
 `AddNacos` registers one root client and its modules. Resolving services and reading local status
