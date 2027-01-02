@@ -3,8 +3,7 @@
 This guide takes you from an empty project to a running application that reads configuration from
 Nacos, watches it for changes, and registers itself for service discovery.
 
-> These examples target .NET 11 (`net11.0`). Section 12 uses the new AI adapter, prepared
-> separately at 0.3.0 and awaiting publication.
+> These examples target .NET 11 (`net11.0`). Section 12 uses the AI adapter at 0.3.0.
 > [Upgrading from 0.2.x](migration-to-0.3.0.md)
 
 ## 1. Install the packages
@@ -26,7 +25,7 @@ package. Combine adapters as needed, keeping all SDK package versions aligned.
 | `Lolitacoding.Nacos` | Config, Naming, Lock and AI clients, DI, optional hosted startup and health checks. |
 | `Lolitacoding.Nacos.Extensions.Configuration` | `builder.AddNacosConfiguration(...)` with hot reload. |
 | `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | `AddNacosServiceDiscovery()` for `Microsoft.Extensions.ServiceDiscovery`. |
-| `Lolitacoding.Nacos.Extensions.AI` | Prompt messages and middleware, plus executable remote MCP tools for `Microsoft.Extensions.AI` (0.3.0 prepared for independent publication). |
+| `Lolitacoding.Nacos.Extensions.AI` | Prompt messages and middleware, plus executable remote MCP tools for `Microsoft.Extensions.AI`. |
 | `Lolitacoding.Nacos.AspNetCore` | Automatic instance registration and deregistration. |
 
 The gRPC endpoint of Nacos defaults to the HTTP port plus 1000 (8848 → 9848). Open both ports when
@@ -999,9 +998,8 @@ these resources, plus a subscription, in one place.
 
 ## 12. Use Microsoft.Extensions.AI
 
-The first adapter release is prepared at 0.3.0 and depends on the published core 0.3.0
-package. Until the AI package is published, install it from a local feed containing the
-prepared package:
+Version 0.3.0 of the adapter depends on the core 0.3.0 package. Install it with its exact
+version:
 
 ```sh
 dotnet add package Lolitacoding.Nacos.Extensions.AI --version 0.3.0

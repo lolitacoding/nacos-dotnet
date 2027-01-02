@@ -25,7 +25,7 @@ SDK release tags are `v<semver>`, and the package version is the tag without the
 and unique even before the next tag exists. `MinVerMinimumMajorMinor` supplies the initial
 `0.1` floor. A later tag such as `v0.2.0-preview.1` establishes that version directly.
 
-The first AI adapter is prepared separately as `Lolitacoding.Nacos.Extensions.AI` 0.3.0, using
+The first AI adapter uses a separate release, `Lolitacoding.Nacos.Extensions.AI` 0.3.0, with
 `ai-v0.3.0`. The four SDK packages were already published under `v0.3.0` on 2026-12-31; keep
 that tag and those packages intact. An `ai-v<semver>` tag requires the matching `v<semver>` core
 tag and an unchanged `src/Lolitacoding.Nacos` tree. CI overrides MinVer with the AI tag version
@@ -102,7 +102,7 @@ pwsh -NoProfile -File ./tools/test-packages.ps1 -FromNuGet -Version 0.3.0-previe
 pwsh -NoProfile -File ./tools/test-packages.ps1 -FromNuGet -Version 0.3.0
 ```
 
-After the independent AI package is published and indexed, verify it with:
+Verify the independent AI 0.3.0 package on NuGet with:
 
 ```powershell
 pwsh -NoProfile -File ./tools/test-packages.ps1 -FromNuGet -Version 0.3.0 -AIOnly
