@@ -3,7 +3,7 @@ name: CI
 on:
   push:
     branches: [main]
-    tags: ['v*']
+    tags: ['v*', 'ai-v*']
   pull_request:
     branches: [main]
 
@@ -50,6 +50,10 @@ jobs:
         shell: pwsh
         run: ./tools/test-sync-site.ps1
 
+      - name: Verify release notes validation offline
+        shell: pwsh
+        run: ./tools/test-release-notes.ps1
+
       - name: Unit tests
         # Microsoft.Testing.Platform rejects VSTest's --logger switch: the test app exits before
         # completing the handshake and the step reports "Zero tests ran". The xUnit TRX reporter
@@ -86,6 +90,14 @@ jobs:
       # error in this repository, so this job fails if the sample stops being trim- or AOT-safe.
       - name: Publish the Native AOT sample
         run: dotnet publish samples/Sample.Aot/Sample.Aot.csproj -c Release -r win-x64
+
+      - name: Publish the AI Native AOT sample
+        run: >
+          dotnet publish samples/Sample.ExtensionsAI.Aot/Sample.ExtensionsAI.Aot.csproj
+          -c Release -r win-x64 -o ./artifacts/ai-aot
+
+      - name: Run the AI Native AOT sample
+        run: ./artifacts/ai-aot/Sample.ExtensionsAI.Aot.exe
 
   # The suite is split by the image a test class needs rather than run as one job against one
   # server: the base surface moves between matrix jobs, while the AI registry and the 3.3 modules
@@ -272,21 +284,45 @@ jobs:
           cache: true
           cache-dependency-path: Directory.Packages.props
 
-      - name: Pack (dry run, no publish)
-        run: >
-          dotnet pack Lolitacoding.Nacos.slnx
-          -c Release
-          -o ./artifacts
-          -p:ContinuousIntegrationBuild=true
-
-      - name: Check all four package pairs and run isolated consumers
+      - name: Validate the tagged release before packing
+        if: github.ref_type == 'tag'
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF_TYPE -eq 'tag') {
-            ./tools/test-packages.ps1 -Packages ./artifacts -Version $env:GITHUB_REF_NAME.Substring(1)
-          } else {
-            ./tools/test-packages.ps1 -Packages ./artifacts
+          New-Item -ItemType Directory -Path ./artifacts -Force | Out-Null
+          $release = ./tools/get-release-notes.ps1 -Tag $env:GITHUB_REF_NAME -OutputPath ./artifacts/release-notes.json
+          if ($release.AIOnly) {
+            # An independently published adapter must use the already released core source.
+            $coreTag = "refs/tags/v$($release.Version)"
+            git show-ref --verify --quiet $coreTag
+            if ($LASTEXITCODE -ne 0) { throw "Missing corresponding core tag $coreTag" }
+            git diff --exit-code "$coreTag^{commit}" HEAD -- src/Lolitacoding.Nacos
+            if ($LASTEXITCODE -ne 0) { throw "Core source differs from $coreTag; publish a new SDK version first" }
           }
+
+      - name: Pack (dry run, no publish)
+        shell: pwsh
+        run: |
+          $release = $null
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $release = Get-Content ./artifacts/release-notes.json -Raw | ConvertFrom-Json
+          }
+          if ($release -and $release.AIOnly) {
+            dotnet pack src/Lolitacoding.Nacos.Extensions.AI/Lolitacoding.Nacos.Extensions.AI.csproj -c Release -o ./artifacts -p:ContinuousIntegrationBuild=true "-p:MinVerVersionOverride=$($release.Version)"
+          } else {
+            dotnet pack Lolitacoding.Nacos.slnx -c Release -o ./artifacts -p:ContinuousIntegrationBuild=true
+          }
+          if ($LASTEXITCODE -ne 0) { throw 'Package creation failed' }
+
+      - name: Check package pairs and run isolated consumers
+        shell: pwsh
+        run: |
+          $parameters = @{ Packages = './artifacts' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag') {
+            $release = Get-Content ./artifacts/release-notes.json -Raw | ConvertFrom-Json
+            $parameters.Version = $release.Version
+            $parameters.AIOnly = $release.AIOnly
+          }
+          ./tools/test-packages.ps1 @parameters
 
       - name: Upload packages
         uses: actions/upload-artifact@v4
@@ -295,6 +331,7 @@ jobs:
           path: |
             ./artifacts/*.nupkg
             ./artifacts/*.snupkg
+            ./artifacts/release-notes.json
           if-no-files-found: error
 
   publish:
@@ -302,7 +339,7 @@ jobs:
     runs-on: ubuntu-latest
     # A tag publishes, but only once every gate has passed and the feed is switched on.
     needs: [pack, integration, integration-ai, integration-agent, aot]
-    if: startsWith(github.ref, 'refs/tags/v') && vars.NUGET_PUBLISH_ENABLED == 'true'
+    if: (startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/ai-v')) && vars.NUGET_PUBLISH_ENABLED == 'true'
     permissions:
       id-token: write
       contents: read
@@ -335,13 +372,15 @@ jobs:
     name: Publish GitHub Release
     runs-on: ubuntu-latest
     needs: publish
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: startsWith(github.ref, 'refs/tags/v') || startsWith(github.ref, 'refs/tags/ai-v')
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - name: Download the validated release metadata
+        uses: actions/download-artifact@v4
         with:
-          persist-credentials: false
+          name: nuget-packages
+          path: ./artifacts
 
       - name: Publish the matching changelog entry
         uses: actions/github-script@v7
@@ -350,19 +389,13 @@ jobs:
         with:
           script: |
             const fs = require('node:fs');
-            const tag = process.env.RELEASE_TAG;
-            const version = tag.slice(1);
-            const lines = fs.readFileSync('CHANGELOG.md', 'utf8').split(/\r?\n/);
-            const heading = lines.findIndex(line => {
-              if (!line.startsWith('## ')) return false;
-              const label = line.slice(3).split(/\s/, 1)[0];
-              return label.replace(/^\[/, '').split(']')[0] === version;
-            });
-            if (heading < 0) throw new Error(`Missing changelog entry for ${version}`);
-            const remaining = lines.slice(heading + 1);
-            const next = remaining.findIndex(line => line.startsWith('## '));
-            const body = remaining.slice(0, next < 0 ? remaining.length : next).join('\n').trim();
-            if (!body) throw new Error(`Empty changelog entry for ${version}`);
+            const releaseNotes = JSON.parse(fs.readFileSync('artifacts/release-notes.json', 'utf8').replace(/^\uFEFF/, ''));
+            const { Tag: tag, Version: version, AIOnly: aiOnly, Notes: body } = releaseNotes;
+            if (tag !== process.env.RELEASE_TAG || typeof aiOnly !== 'boolean' ||
+                typeof version !== 'string' || !version || typeof body !== 'string' || !body.trim()) {
+              throw new Error('Validated release metadata does not match this tag');
+            }
+            const prerelease = version.includes('-');
 
             try {
               const existing = await github.rest.repos.getReleaseByTag({ ...context.repo, tag });
@@ -372,11 +405,11 @@ jobs:
               const release = await github.rest.repos.createRelease({
                 ...context.repo,
                 tag_name: tag,
-                name: tag,
+                name: aiOnly ? `Lolitacoding.Nacos.Extensions.AI ${version}` : tag,
                 body,
                 draft: false,
-                prerelease: tag.includes('-'),
-                make_latest: tag.includes('-') ? 'false' : 'true'
+                prerelease,
+                make_latest: aiOnly || prerelease ? 'false' : 'true'
               });
               core.info(release.data.html_url);
             }

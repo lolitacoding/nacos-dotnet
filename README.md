@@ -10,9 +10,11 @@ service registration & discovery, distributed locking, and the AI registry.
 
 ## Install
 
-This branch documents **0.3.0**. In a .NET 11 project, the following command selects the latest
-stable main package on NuGet. For a preview or local build, specify its exact version with
-`--version`. [Package verification](docs/releasing.md#package-verification)
+In a .NET 11 project, the following command selects the latest stable main package on NuGet.
+This branch also prepares the first `Lolitacoding.Nacos.Extensions.AI` release at **0.3.0**,
+compatible with the published main package at **0.3.0**. The AI package has not yet been
+published; use its local package feed until the independent AI release completes.
+[Package verification](docs/releasing.md#package-verification)
 
 ```sh
 dotnet add package Lolitacoding.Nacos
@@ -33,7 +35,9 @@ For a local Nacos server, expose HTTP (8848) and client gRPC (9848).
   generated state machine, and `System.Text.Json` source generation, `Span<T>`, `Channel<T>` and
   `TimeProvider` are used directly.
 - **Native AOT and trimming.** CI publishes the main package's direct client, DI delegate and
-  configuration-section paths with trim and AOT warnings as errors. [AOT sample](samples/Sample.Aot/Program.cs)
+  configuration-section paths with trim and AOT warnings as errors. The AI adapter also enables
+  AOT and trim analyzers, with a dedicated reflection-disabled
+  [AI smoke sample](samples/Sample.ExtensionsAI.Aot/README.md). [Core AOT sample](samples/Sample.Aot/Program.cs)
 - **First-class .NET integration.** `IConfiguration`, dependency injection, `IHostedService`,
   `IHttpClientFactory`, and hot-reload through `IOptionsMonitor<T>`.
 - **Nacos 3.x.** The transport speaks the Nacos gRPC protocol and the v3 HTTP OpenAPI for
@@ -46,7 +50,14 @@ For a local Nacos server, expose HTTP (8848) and client gRPC (9848).
 | [`Lolitacoding.Nacos`](src/Lolitacoding.Nacos/README.md) | Config, Naming, Lock and AI clients, DI, options, named HTTP client, explicit hosted startup and health checks. |
 | [`Lolitacoding.Nacos.Extensions.Configuration`](src/Lolitacoding.Nacos.Extensions.Configuration/README.md) | `IConfiguration` source with JSON, YAML and Properties parsing and hot reload. |
 | [`Lolitacoding.Nacos.Extensions.ServiceDiscovery`](src/Lolitacoding.Nacos.Extensions.ServiceDiscovery/README.md) | Resolve service endpoints through `Microsoft.Extensions.ServiceDiscovery`. |
+| [`Lolitacoding.Nacos.Extensions.AI`](src/Lolitacoding.Nacos.Extensions.AI/README.md) | Use Nacos prompts in `IChatClient` pipelines and discover executable remote MCP tools for `Microsoft.Extensions.AI`. |
 | [`Lolitacoding.Nacos.AspNetCore`](src/Lolitacoding.Nacos.AspNetCore/README.md) | Register the Web server's bound address and deregister on shutdown. |
+
+The prepared AI adapter can be installed from a feed containing the new package:
+
+```sh
+dotnet add package Lolitacoding.Nacos.Extensions.AI --version 0.3.0
+```
 
 ## Quick start
 
@@ -395,6 +406,37 @@ by default. It carries the `ai` module label plus the per-client identifier Naco
 everything the client publishes. See
 [quick start §11](docs/quickstart.md#11-use-the-ai-registry) and `samples/Sample.AIRegistry`, which
 reads every resource from a host and follows an MCP server.
+
+### Microsoft.Extensions.AI
+
+The new `Lolitacoding.Nacos.Extensions.AI` package adapts the registry to standard .NET AI
+applications. `AddNacosAI()` registers a factory for caller-owned remote MCP sessions,
+`ToChatMessage` renders a registered prompt and `UseNacosPrompt` prepends the selected
+prompt to normal and streaming `IChatClient` requests.
+
+```csharp
+using Lolitacoding.Nacos.Extensions.AI;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Client;
+
+builder.Services.AddNacosAI();
+
+// Resolve from the built application. Keep the session alive during tool execution.
+NacosMcpClientFactory factory = app.Services.GetRequiredService<NacosMcpClientFactory>();
+await using NacosMcpSession session = await factory.ConnectAsync("weather");
+IList<McpClientTool> tools = await session.Client.ListToolsAsync();
+var chatOptions = new ChatOptions { Tools = [.. tools] };
+```
+
+The session owns the SDK client and HTTP transport resources. Each MCP SDK tool is an
+`AIFunction`. Supply your chosen model provider through `IChatClient`
+and compose `UseFunctionInvocation()` to let the model call those tools. Connections open on
+demand. See [quick start §12](docs/quickstart.md#12-use-microsoftextensionsai), the
+[package README](src/Lolitacoding.Nacos.Extensions.AI/README.md) and the
+[runnable sample](samples/Sample.ExtensionsAI/README.md). For Native AOT, use the
+[dedicated AI sample](samples/Sample.ExtensionsAI.Aot/README.md). Custom CLR argument types
+need generated JSON contracts, and the selected model provider must support AOT independently.
 
 ### Observability
 

@@ -6,6 +6,7 @@
     <Project Path="src/Lolitacoding.Nacos/Lolitacoding.Nacos.csproj" />
     <Project Path="src/Lolitacoding.Nacos.Extensions.Configuration/Lolitacoding.Nacos.Extensions.Configuration.csproj" />
     <Project Path="src/Lolitacoding.Nacos.Extensions.ServiceDiscovery/Lolitacoding.Nacos.Extensions.ServiceDiscovery.csproj" />
+    <Project Path="src/Lolitacoding.Nacos.Extensions.AI/Lolitacoding.Nacos.Extensions.AI.csproj" />
     <Project Path="src/Lolitacoding.Nacos.AspNetCore/Lolitacoding.Nacos.AspNetCore.csproj" />
   </Folder>
   <Folder Name="/tests/">
@@ -18,5 +19,7 @@
     <Project Path="samples/Sample.AspNetCore/Sample.AspNetCore.csproj" />
     <Project Path="samples/Sample.OpenTelemetry/Sample.OpenTelemetry.csproj" />
     <Project Path="samples/Sample.AIRegistry/Sample.AIRegistry.csproj" />
+    <Project Path="samples/Sample.ExtensionsAI/Sample.ExtensionsAI.csproj" />
+    <Project Path="samples/Sample.ExtensionsAI.Aot/Sample.ExtensionsAI.Aot.csproj" />
   </Folder>
 </Solution>

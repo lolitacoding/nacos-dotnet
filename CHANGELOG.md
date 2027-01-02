@@ -1,5 +1,60 @@
 # Changelog
 
+## Unreleased
+
+## [AI-0.3.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/ai-v0.3.0) · 2027-01-02
+
+This entry prepares the first `Lolitacoding.Nacos.Extensions.AI` release. It depends on the
+published `Lolitacoding.Nacos` 0.3.0 package. The four SDK packages and their existing
+`v0.3.0` release remain unchanged; `ai-v0.3.0` publishes only the new adapter.
+
+### Features and fixes
+
+- Add `Lolitacoding.Nacos.Extensions.AI`, an optional .NET 11 adapter for
+  `Microsoft.Extensions.AI` and `ModelContextProtocol.Core`. The main package retains registry
+  access, resource models and subscriptions.
+- Render Nacos prompts into chat messages with variable defaults and explicit missing-value
+  errors. `UseNacosPrompt` adds the selected registry prompt to normal and streaming
+  `IChatClient` requests and resolves labels on each request.
+- Discover remote MCP servers through `NacosMcpClientFactory` and connect to their frontend
+  SSE or streamable HTTP endpoints. Returned MCP SDK tools are executable `AIFunction`
+  objects. A caller-owned `NacosMcpSession` exposes the SDK client and releases both SDK
+  and HTTP transport resources on disposal. MCP HTTP credentials can be configured through
+  a named client. `AddNacosAI` reuses the shared client and activates connections on demand.
+- Preserve query strings in discovered MCP endpoint paths and export paths. Apply path and
+  query separately so authentication, tenant and routing parameters reach the remote server,
+  retaining existing percent escapes and queries when no query override is supplied.
+- Add an AI adapter sample and package consumer verification. Extend package and Pages checks
+  to include the new adapter while preserving the historical 0.3.0 package set.
+- Enable Native AOT and trimming analyzers for the AI adapter. Add
+  `Sample.ExtensionsAI.Aot` with JSON reflection disabled, covering HTTP registry reads,
+  dynamic MCP tool discovery and invocation, normal function invocation and normal/streaming
+  prompt middleware without external services. Document generated contracts for application DTOs
+  and the independent AOT requirements of model providers.
+- Verify the AI sample as a trimmed, self-contained Windows x64 application and a Linux x64
+  Native AOT executable, both with JSON reflection disabled. The native executable reports
+  dynamic code support disabled. Add Windows Native AOT publication and execution to CI.
+
+### Local validation
+
+- The Release solution build completed with zero warnings and errors. All 1,232 unit tests
+  passed, including 36 MCP factory cases and 12 new endpoint-query regression cases.
+- All 149 integration cases in the CI groups passed with no skips: 34 base cases each on
+  Nacos 3.0.2, 3.2.4 and 3.3.0; 29 AI registry cases on 3.2.4; and 18 agent registry,
+  HTTP publication and lock cases on 3.3.0. The Skill label test now waits for the
+  separately propagated label before asserting its resolved version.
+- The Windows x64 trimmed sample and Linux x64 Native AOT sample completed with JSON
+  reflection disabled. The native executable also reported dynamic code support disabled.
+  Windows Native AOT publication and execution remain a required CI gate.
+- An isolated consumer restored the local AI 0.3.0 package with the published core 0.3.0
+  package, then built and ran with zero warnings and errors. Its dependency graph contained
+  the expected core and AI assemblies without the retired standalone DI package.
+- AI-only package validation checks its `.nupkg` and `.snupkg` pair and runs an isolated
+  consumer. Release notes are validated before publication, with a distinct `AI-0.3.0` entry
+  so the historical SDK release notes are preserved.
+- All 21 offline release-note regression cases, Pages checks, workflow lint and simulated
+  SDK/AI release branches passed.
+
 ## [0.3.0](https://github.com/lolitacoding/nacos-dotnet/releases/tag/v0.3.0) · 2026-12-31
 
 This version targets **.NET 11** and **Nacos 3.x**. See the

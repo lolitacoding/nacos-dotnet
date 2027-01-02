@@ -150,8 +150,12 @@ public sealed class SkillIntegrationTests
         ReadEntries(pinned)[string.Concat(skillName, "/SKILL.md")].ShouldContain("Version one.");
 
         // A label is a pointer the server moves; reading it back is what shows the client sends the
-        // label rather than guessing which version it points at.
-        NacosSkill labelled = await client.AI.Skill.GetSkillAsync(skillName, label: "stable", ct: ct);
+        // label rather than guessing which version it points at. Publishing already moved latest,
+        // so observing latest above does not prove the separately written stable label is visible.
+        NacosSkill labelled = await NacosEventually.BecomesAsync(
+            () => client.AI.Skill.GetSkillAsync(skillName, label: "stable", ct: ct),
+            value => value.Version == FirstVersion,
+            ct);
 
         labelled.Version.ShouldBe(FirstVersion);
     }

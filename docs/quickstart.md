@@ -3,13 +3,14 @@
 This guide takes you from an empty project to a running application that reads configuration from
 Nacos, watches it for changes, and registers itself for service discovery.
 
-> These examples target .NET 11 (`net11.0`) and the 0.3.0 API.
+> These examples target .NET 11 (`net11.0`). Section 12 uses the new AI adapter, prepared
+> separately at 0.3.0 and awaiting publication.
 > [Upgrading from 0.2.x](migration-to-0.3.0.md)
 
 ## 1. Install the packages
 
 Start with one package. For a console app calling the SDK directly, install the main package.
-An unversioned install selects the latest stable release. To try a 0.3.0 preview or local build,
+An unversioned install selects the latest stable release. To try a preview or local build,
 append `--version` and the exact version available on your feed.
 [Local package verification](releasing.md#package-verification)
 
@@ -25,6 +26,7 @@ package. Combine adapters as needed, keeping all SDK package versions aligned.
 | `Lolitacoding.Nacos` | Config, Naming, Lock and AI clients, DI, optional hosted startup and health checks. |
 | `Lolitacoding.Nacos.Extensions.Configuration` | `builder.AddNacosConfiguration(...)` with hot reload. |
 | `Lolitacoding.Nacos.Extensions.ServiceDiscovery` | `AddNacosServiceDiscovery()` for `Microsoft.Extensions.ServiceDiscovery`. |
+| `Lolitacoding.Nacos.Extensions.AI` | Prompt messages and middleware, plus executable remote MCP tools for `Microsoft.Extensions.AI` (0.3.0 prepared for independent publication). |
 | `Lolitacoding.Nacos.AspNetCore` | Automatic instance registration and deregistration. |
 
 The gRPC endpoint of Nacos defaults to the HTTP port plus 1000 (8848 → 9848). Open both ports when
@@ -372,6 +374,10 @@ readiness policy. Here `/ready` reflects the host's Naming connection.
 The main package is `IsAotCompatible`. `Sample.Aot` exercises direct creation, `AddNacos` with
 a delegate and with an explicitly mapped configuration section, and the local health check.
 Supply runtime objects such as `AuthProvider` and `Config.EncryptionProviders` in code.
+The AI adapter is also AOT-compatible. Its
+[dedicated smoke sample](../samples/Sample.ExtensionsAI.Aot/README.md) exercises HTTP registry
+reads, MCP tools, normal function invocation and normal/streaming prompt middleware with
+JSON reflection disabled.
 
 ```bash
 dotnet publish samples/Sample.Aot -c Release -r win-x64
@@ -990,6 +996,91 @@ Five things are worth knowing before relying on this:
 
 `samples/Sample.AIRegistry` is a runnable host that resolves `INacosAIClient` and shows every one of
 these resources, plus a subscription, in one place.
+
+## 12. Use Microsoft.Extensions.AI
+
+The first adapter release is prepared at 0.3.0 and depends on the published core 0.3.0
+package. Until the AI package is published, install it from a local feed containing the
+prepared package:
+
+```sh
+dotnet add package Lolitacoding.Nacos.Extensions.AI --version 0.3.0
+```
+
+Configure the shared client and register the adapter. Registration leaves connections idle:
+
+```csharp
+using Lolitacoding.Nacos.AI;
+using Lolitacoding.Nacos.Extensions.AI;
+using Lolitacoding.Nacos.Extensions.DependencyInjection;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using ModelContextProtocol.Client;
+
+var services = new ServiceCollection();
+services.AddNacos(options => options.ServerAddresses = ["http://127.0.0.1:8848"]);
+services.AddNacosAI();
+await using ServiceProvider provider = services.BuildServiceProvider();
+
+INacosAIClient ai = provider.GetRequiredService<INacosAIClient>();
+ChatMessage greeting = await ai.Prompt.GetChatMessageAsync(
+    "greeting",
+    new Dictionary<string, string?> { ["name"] = "Ada" },
+    label: "stable");
+
+NacosMcpClientFactory factory = provider.GetRequiredService<NacosMcpClientFactory>();
+await using NacosMcpSession session = await factory.ConnectAsync("weather");
+IList<McpClientTool> tools = await session.Client.ListToolsAsync();
+var chatOptions = new ChatOptions { Tools = [.. tools] };
+```
+
+The prompt template uses `{{name}}`; supplied arguments override the defaults in the registered
+variable metadata. Missing values fail before a model request. `ToChatMessage()` also converts
+a prompt already read through the registry. The default role is `System`; pass `ChatRole.User`
+when the template contains a user message.
+
+`ConnectAsync` resolves frontend endpoints first and connects through MCP SSE or streamable
+HTTP. The returned `NacosMcpSession` exposes the SDK client through `Client` and owns both
+the SDK session and HTTP transport resources. Its SDK tools already inherit `AIFunction`,
+preserving MCP invocation behavior. Keep the session alive while its tools are in use, then
+dispose the session with `await using`. To apply registry endpoint changes, dispose
+the old session and connect again. Local `stdio` processes and plain HTTP/Dubbo execution are
+outside this factory.
+
+Supply an `IChatClient` from your chosen model provider, then compose the prompt middleware
+and automatic tool invocation. Here `providerClient` is that provider and `provider` is the
+service provider built above:
+
+```csharp
+using IChatClient chat = new ChatClientBuilder(providerClient)
+    .UseNacosPrompt("assistant", options =>
+    {
+        options.Label = "stable";
+        options.Arguments = new Dictionary<string, string?> { ["language"] = "English" };
+    })
+    .UseFunctionInvocation()
+    .Build(provider);
+
+ChatResponse response = await chat.GetResponseAsync(
+    [new ChatMessage(ChatRole.User, "What is the weather in Hangzhou?")],
+    chatOptions);
+Console.WriteLine(response.Text);
+```
+
+The composed client owns its inner provider. Each normal or streaming request reads the
+selected prompt, renders it and prepends a message without changing the caller's message list.
+The next request picks up a moved label. Authentication for the remote MCP server can be
+configured through the named HTTP client; see [configuration](configuration.md#microsoft-extensions-ai).
+The [runnable sample](../samples/Sample.ExtensionsAI/README.md) renders a prompt and lists
+remote tools without requiring model API credentials.
+
+For Native AOT, use [Sample.ExtensionsAI.Aot](../samples/Sample.ExtensionsAI.Aot/README.md).
+It runs against in-process HTTP fixtures with JSON reflection disabled and exercises core
+registry serialization, MCP tools, normal function invocation and normal/streaming prompt
+middleware.
+The package enables AOT and trim analyzers. Pass JSON argument values or configure
+[generated DTO contracts](configuration.md#ai-serialization-under-native-aot), and select
+an AOT-compatible model provider for production.
 
 ## Next steps
 

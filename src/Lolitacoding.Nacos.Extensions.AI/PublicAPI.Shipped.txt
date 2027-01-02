@@ -1,0 +1,30 @@
+#nullable enable
+const Lolitacoding.Nacos.Extensions.AI.NacosAIServiceCollectionExtensions.McpHttpClientName = "Lolitacoding.Nacos.Extensions.AI.Mcp" -> string!
+Lolitacoding.Nacos.Extensions.AI.NacosAIServiceCollectionExtensions
+Lolitacoding.Nacos.Extensions.AI.NacosMcpClientFactory
+Lolitacoding.Nacos.Extensions.AI.NacosMcpClientFactory.ConnectAsync(string! serverName, string? version = null, ModelContextProtocol.Client.McpClientOptions? clientOptions = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Lolitacoding.Nacos.Extensions.AI.NacosMcpSession!>!
+Lolitacoding.Nacos.Extensions.AI.NacosMcpClientFactory.NacosMcpClientFactory(Lolitacoding.Nacos.AI.INacosMcpRegistry! registry, System.Net.Http.IHttpClientFactory! httpClientFactory, Microsoft.Extensions.Logging.ILoggerFactory? loggerFactory = null) -> void
+Lolitacoding.Nacos.Extensions.AI.NacosMcpSession
+Lolitacoding.Nacos.Extensions.AI.NacosMcpSession.Client.get -> ModelContextProtocol.Client.McpClient!
+Lolitacoding.Nacos.Extensions.AI.NacosMcpSession.DisposeAsync() -> System.Threading.Tasks.ValueTask
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClient
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClient.NacosPromptChatClient(Microsoft.Extensions.AI.IChatClient! innerClient, Lolitacoding.Nacos.AI.INacosPromptRegistry! prompts, string! promptKey, Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions? options = null) -> void
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientBuilderExtensions
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Arguments.get -> System.Collections.Generic.IReadOnlyDictionary<string!, string?>?
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Arguments.set -> void
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Label.get -> string?
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Label.set -> void
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.NacosPromptChatClientOptions() -> void
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Role.get -> Microsoft.Extensions.AI.ChatRole
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Role.set -> void
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Version.get -> string?
+Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions.Version.set -> void
+Lolitacoding.Nacos.Extensions.AI.NacosPromptExtensions
+override Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClient.GetResponseAsync(System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>! messages, Microsoft.Extensions.AI.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.ChatResponse!>!
+override Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClient.GetStreamingResponseAsync(System.Collections.Generic.IEnumerable<Microsoft.Extensions.AI.ChatMessage!>! messages, Microsoft.Extensions.AI.ChatOptions? options = null, System.Threading.CancellationToken cancellationToken = default(System.Threading.CancellationToken)) -> System.Collections.Generic.IAsyncEnumerable<Microsoft.Extensions.AI.ChatResponseUpdate!>!
+static Lolitacoding.Nacos.Extensions.AI.NacosAIServiceCollectionExtensions.AddNacosAI(this Microsoft.Extensions.DependencyInjection.IServiceCollection! services) -> Microsoft.Extensions.DependencyInjection.IServiceCollection!
+static Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientBuilderExtensions.UseNacosPrompt(this Microsoft.Extensions.AI.ChatClientBuilder! builder, string! promptKey, System.Action<Lolitacoding.Nacos.Extensions.AI.NacosPromptChatClientOptions!>? configure = null) -> Microsoft.Extensions.AI.ChatClientBuilder!
+static Lolitacoding.Nacos.Extensions.AI.NacosPromptExtensions.GetChatMessageAsync(this Lolitacoding.Nacos.AI.INacosPromptRegistry! prompts, string! promptKey, System.Collections.Generic.IReadOnlyDictionary<string!, string?>? arguments = null, Microsoft.Extensions.AI.ChatRole? role = null, string? version = null, string? label = null, System.Threading.CancellationToken ct = default(System.Threading.CancellationToken)) -> System.Threading.Tasks.Task<Microsoft.Extensions.AI.ChatMessage!>!
+static Lolitacoding.Nacos.Extensions.AI.NacosPromptExtensions.Render(this Lolitacoding.Nacos.AI.NacosPrompt! prompt, System.Collections.Generic.IReadOnlyDictionary<string!, string?>? arguments = null) -> string!
+static Lolitacoding.Nacos.Extensions.AI.NacosPromptExtensions.ToChatMessage(this Lolitacoding.Nacos.AI.NacosPrompt! prompt, System.Collections.Generic.IReadOnlyDictionary<string!, string?>? arguments = null, Microsoft.Extensions.AI.ChatRole? role = null) -> Microsoft.Extensions.AI.ChatMessage!

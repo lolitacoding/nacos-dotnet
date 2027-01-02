@@ -1,10 +1,14 @@
 <#
 .SYNOPSIS
-    Checks the four package pairs and runs a separate single-reference app per package.
+    Checks the active package pairs and runs a separate single-reference app per package.
 .EXAMPLE
     pwsh ./tools/test-packages.ps1 -Packages ./artifacts/packages
 .EXAMPLE
     pwsh ./tools/test-packages.ps1 -FromNuGet -Version 0.3.0-preview.1
+.EXAMPLE
+    pwsh ./tools/test-packages.ps1 -Packages ./artifacts/ai-release -AIOnly
+.EXAMPLE
+    pwsh ./tools/test-packages.ps1 -FromNuGet -AIOnly -Version 0.3.0
 #>
 [CmdletBinding(DefaultParameterSetName = 'Local')]
 param(
@@ -17,11 +21,13 @@ param(
     [Parameter(ParameterSetName = 'Local')]
     [Parameter(ParameterSetName = 'NuGet', Mandatory)]
     [ValidatePattern('^\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?$')]
-    [string] $Version
+    [string] $Version,
+    [switch] $AIOnly
 )
 
 $ErrorActionPreference = 'Stop'
 $core = 'Lolitacoding.Nacos'
+$ai = "$core.Extensions.AI"
 $cases = [ordered]@{
     $core = @'
 var services = new ServiceCollection();
@@ -50,6 +56,27 @@ var services = new ServiceCollection();
 services.AddNacosServiceRegistration(options => options.ServiceName = "consumer");
 '@
 }
+
+# The original 0.3.0 release has four packages. Its AI adapter is released independently;
+# keep the original release verifiable and opt into the independent adapter with -AIOnly.
+if ($AIOnly -or !$FromNuGet -or [version]($Version.Split('-')[0]) -gt [version]'0.3.0') {
+    $cases[$ai] = @'
+using Lolitacoding.Nacos.AI;
+using Lolitacoding.Nacos.Extensions.AI;
+using Microsoft.Extensions.AI;
+using ModelContextProtocol.Client;
+var services = new ServiceCollection();
+services.AddNacosAI();
+var prompt = new NacosPrompt { Template = "Hello {{name}}" };
+ChatMessage message = prompt.ToChatMessage(new Dictionary<string, string?> { ["name"] = "Nacos" });
+if (message.Role != ChatRole.System || message.Text != "Hello Nacos") throw new Exception("Prompt adaptation failed");
+if (!services.Any(service => service.ServiceType == typeof(NacosMcpClientFactory))) throw new Exception("Missing MCP factory");
+if (services.Any(service => service.ServiceType == typeof(Microsoft.Extensions.Hosting.IHostedService))) throw new Exception("AI registration must stay on demand");
+_ = typeof(McpClient);
+_ = typeof(NacosMcpSession);
+'@
+}
+if ($AIOnly) { $cases = [ordered]@{ $ai = $cases[$ai] } }
 
 function Test-Archive([string] $Id, [string] $Extension) {
     $file = Join-Path $Packages "$Id.$Version.$Extension"
@@ -80,8 +107,10 @@ function Test-Archive([string] $Id, [string] $Extension) {
         $frameworks = @($metadata.frameworkReferences.group.frameworkReference.name)
         if (($frameworks -contains 'Microsoft.AspNetCore.App') -ne ($Id -eq "$core.AspNetCore") -or
             ($dependencies.id -contains 'YamlDotNet') -ne ($Id -eq "$core.Extensions.Configuration") -or
-            ($dependencies.id -contains 'Microsoft.Extensions.ServiceDiscovery') -ne ($Id -eq "$core.Extensions.ServiceDiscovery")) {
-            throw "Unexpected framework, YAML or service discovery dependency in $file"
+            ($dependencies.id -contains 'Microsoft.Extensions.ServiceDiscovery') -ne ($Id -eq "$core.Extensions.ServiceDiscovery") -or
+            ($dependencies.id -contains 'Microsoft.Extensions.AI') -ne ($Id -eq "$core.Extensions.AI") -or
+            ($dependencies.id -contains 'ModelContextProtocol.Core') -ne ($Id -eq "$core.Extensions.AI")) {
+            throw "Unexpected framework, YAML, service discovery or AI dependency in $file"
         }
         if ($Extension -eq 'nupkg') {
             $size = (Get-Item -LiteralPath $file).Length
@@ -100,21 +129,26 @@ if ($FromNuGet) {
         throw "Retired DI assembly present in $Packages"
     }
     $files = @(Get-ChildItem -LiteralPath $Packages -File | Where-Object { $_.Extension -in '.nupkg', '.snupkg' })
-    if ($files.Count -ne 2 * $cases.Count) { throw "Expected exactly four package pairs in $Packages" }
+    if ($files.Count -ne 2 * $cases.Count) { throw "Expected exactly $($cases.Count) package pairs in $Packages" }
     if (!$Version) {
-        $main = @($files.Name -cmatch '^Lolitacoding\.Nacos\.\d.*\.nupkg$')
-        if ($main.Count -ne 1 -or $main[0] -cnotmatch '^Lolitacoding\.Nacos\.(\d+\.\d+\.\d+(-[0-9A-Za-z.-]+)?)\.nupkg$') {
-            throw 'Could not determine the core package version'
+        $versionPackage = if ($AIOnly) { $ai } else { $core }
+        $versionPattern = '^{0}\.(\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?)\.nupkg$' -f [regex]::Escape($versionPackage)
+        $main = @($files.Name -cmatch $versionPattern)
+        if ($main.Count -ne 1) {
+            throw "Could not determine the $versionPackage package version"
         }
-        $Version = $Matches[1]
+        $Version = [regex]::Match($main[0], $versionPattern).Groups[1].Value
     }
     foreach ($id in $cases.Keys) {
         Test-Archive $id 'nupkg'
         Test-Archive $id 'snupkg'
     }
-    Write-Host "Verified four package pairs at $Version."
+    Write-Host "Verified $($cases.Count) package pairs at $Version."
 
     # Exact package source patterns win over the wildcard, even if this version is already live.
+    $localPatterns = ($cases.Keys | ForEach-Object {
+        '<package pattern="' + [Security.SecurityElement]::Escape($_) + '"/>'
+    }) -join ''
     $sources = @"
   <packageSources>
     <clear/>
@@ -122,7 +156,7 @@ if ($FromNuGet) {
     <add key="dependencies" value="$([Security.SecurityElement]::Escape($DependencySource))"/>
   </packageSources>
   <packageSourceMapping>
-    <packageSource key="local"><package pattern="Lolitacoding.Nacos"/><package pattern="Lolitacoding.Nacos.*"/></packageSource>
+    <packageSource key="local">$localPatterns</packageSource>
     <packageSource key="dependencies"><package pattern="*"/></packageSource>
   </packageSourceMapping>
 "@
@@ -145,6 +179,7 @@ try {
     <OutputType>Exe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
   <ItemGroup><PackageReference Include="$id" Version="[$Version]" /></ItemGroup>
@@ -192,7 +227,7 @@ if (provider.GetService<HealthCheckService>() is { } health &&
         dotnet (Join-Path $output 'Consumer.dll')
         if ($LASTEXITCODE) { throw "Execution failed for $id" }
     }
-    Write-Host "All four consumers passed at $Version."
+    Write-Host "All $($cases.Count) consumers passed at $Version."
 } finally {
     $path = (Resolve-Path -LiteralPath $scratch).Path
     if ((Split-Path $path -Parent) -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and

@@ -28,12 +28,14 @@ if (!$candidates) { throw "Missing release tags at or above v$minimum" }
 $latest = $candidates | Sort-Object -Descending | Select-Object -First 1
 $version = $latest.ToString()
 $legacy = $latest -lt [version]'0.3.0'
+$withAI = $latest -gt [version]'0.3.0'
 $packages = @(
     'Lolitacoding.Nacos'
     'Lolitacoding.Nacos.AspNetCore'
     'Lolitacoding.Nacos.Extensions.Configuration'
     'Lolitacoding.Nacos.Extensions.ServiceDiscovery'
     if ($legacy) { 'Lolitacoding.Nacos.Extensions.DependencyInjection' }
+    if ($withAI) { 'Lolitacoding.Nacos.Extensions.AI' }
 )
 
 # Each package gets its own NuGet index. Wait for the complete set for this stable tag.
@@ -53,18 +55,23 @@ for ($attempt = 1; $attempt -le $Attempts; $attempt++) {
 }
 
 # Keep the checked-in 0.2 site usable offline. Switch the examples and package table together
-# when the four-package release is indexed, including on a manual deployment.
+# when the corresponding release is indexed, including on a manual deployment.
 if (!$legacy) {
     $html = $html -creplace '(?s)<!-- before-0\.3 -->.*?<!-- /before-0\.3 -->', ''
     $html = $html -creplace '(?s)<!-- since-0\.3\s(.*?)-->', '$1'
     $html = $html.Replace('nacos-dotnet/blob/main/', "nacos-dotnet/blob/v$version/")
+}
+if ($withAI) {
+    $html = $html -creplace '(?s)<!-- after-0\.3\s(.*?)-->', '$1'
+    $html = $html.Replace('四个包按需安装。三个适配包各自引入主包', '五个包按需安装。四个适配包各自引入主包')
 }
 # Match whole version literals only. Server versions and code examples use independent values.
 $prefix = '(?:Lolitacoding\.Nacos |"softwareVersion": "|<span>v|--version |[?]v=|nuget\.org/packages/Lolitacoding\.Nacos[.A-Za-z]*/|releases/tag/v|nacos-dotnet/blob/v)'
 $pattern = '(?<=' + $prefix + ')' + [regex]::Escape($baseline) + '(?![\d.])'
 $html = $html -creplace $pattern, $version
 $expectedLinks = foreach ($package in $packages) { "https://www.nuget.org/packages/$package/$version" }
-$links = [regex]::Matches($html, 'https://www\.nuget\.org/packages/Lolitacoding\.Nacos[^"]+').Value | Sort-Object -Unique
+$visibleHtml = $html -creplace '(?s)<!--.*?-->', ''
+$links = [regex]::Matches($visibleHtml, 'https://www\.nuget\.org/packages/Lolitacoding\.Nacos[^"]+').Value | Sort-Object -Unique
 if (!$links -or (Compare-Object $expectedLinks $links -CaseSensitive)) {
     throw "NuGet links in index.html do not match the v$version package set"
 }
